@@ -1,0 +1,6 @@
+{
+  "name": "RigForge — 3D PC Building Simulator",
+  "description": "Interactive 3D PC hardware assembly simulator with real compatibility checks, thermal and wattage simulation, custom RGB lighting, and stress-test benchmarking.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
