@@ -26,6 +26,7 @@ interface ForgeMarkAppProps {
   software: SystemSoftwareState;
   onTriggerCrash: (reason: string) => void;
   onStressLoadChange?: (load: number) => void;
+  onUnlockAchievement?: (id: string) => void;
 }
 
 function loadRuns(): BenchmarkRunRecord[] {
@@ -55,6 +56,7 @@ export function ForgeMarkApp({
   software,
   onTriggerCrash,
   onStressLoadChange,
+  onUnlockAchievement,
 }: ForgeMarkAppProps) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const [suiteMode, setSuiteMode] = useState<BenchSuiteMode>('full');
@@ -304,6 +306,9 @@ export function ForgeMarkApp({
           saveRuns(next);
           return next;
         });
+        if (totalScore > 8000) {
+          onUnlockAchievement?.('benchmark_pro');
+        }
       }
     };
 
@@ -312,7 +317,7 @@ export function ForgeMarkApp({
       cancelAnimationFrame(raf);
       onStressLoadChange?.(0);
     };
-  }, [running, suiteMode, metrics.ocStability, metrics.psuCapacityW, metrics.estimatedDrawW, metrics.estimatedFps, baseBreakdown, os, cpu, gpu, onTriggerCrash, onStressLoadChange]);
+  }, [running, suiteMode, metrics.ocStability, metrics.psuCapacityW, metrics.estimatedDrawW, metrics.estimatedFps, baseBreakdown, os, cpu, gpu, onTriggerCrash, onStressLoadChange, onUnlockAchievement]);
 
   const latest = runs[0];
   const previous = runs[1];
@@ -360,10 +365,10 @@ export function ForgeMarkApp({
   }, [runs, cpu, gpu, metrics.benchmarkScore, metrics.estimatedFps]);
 
   return (
-    <div className="p-4 space-y-3 text-xs">
+    <div className="p-4 space-y-3 text-sm">
       {/* Header Tabs */}
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex items-center gap-1.5">
+        <div className="flex flex-wrap items-center gap-1.5">
           {(
             [
               { id: 'bench', label: 'Benchmark Suite', icon: Gauge },
@@ -377,20 +382,20 @@ export function ForgeMarkApp({
                 key={t.id}
                 type="button"
                 onClick={() => setTab(t.id)}
-                className={`px-2.5 py-1.5 rounded font-medium flex items-center gap-1.5 cursor-pointer ${
+                className={`min-h-[42px] px-3 py-2 rounded-lg text-xs font-medium flex items-center gap-1.5 cursor-pointer ${
                   tab === t.id
                     ? 'bg-amber-500 text-slate-950 font-semibold'
                     : 'bg-[#121928] text-slate-300 hover:text-white'
                 }`}
               >
-                <Icon className="w-3.5 h-3.5" />
+                <Icon className="w-4 h-4" />
                 <span>{t.label}</span>
               </button>
             );
           })}
         </div>
 
-        <span className="font-mono-tabular text-slate-400">
+        <span className="font-mono-tabular text-xs text-slate-400">
           {runs.length} saved run{runs.length === 1 ? '' : 's'}
         </span>
       </div>
@@ -407,7 +412,7 @@ export function ForgeMarkApp({
 
           {/* Test Selector + Run Button */}
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex flex-wrap items-center gap-1">
+            <div className="flex flex-wrap items-center gap-1.5">
               {(
                 [
                   { id: 'full', label: 'Full Suite' },
@@ -427,7 +432,7 @@ export function ForgeMarkApp({
                       setActivePhase(m.id.toUpperCase() as 'CPU' | 'GPU' | 'RAM' | 'DISK');
                     }
                   }}
-                  className={`px-2.5 py-1 rounded text-[11px] font-medium cursor-pointer ${
+                  className={`min-h-[40px] px-3 py-1.5 rounded-lg text-xs font-medium cursor-pointer ${
                     suiteMode === m.id
                       ? 'bg-sky-500/25 border border-sky-400 text-white'
                       : 'bg-[#121928] border border-white/10 text-slate-300'
@@ -445,58 +450,58 @@ export function ForgeMarkApp({
                 setProgress(0);
                 setRunning(true);
               }}
-              className="px-4 py-1.5 bg-amber-500 hover:bg-amber-400 disabled:opacity-50 text-slate-950 font-bold rounded flex items-center gap-1.5 cursor-pointer"
+              className="min-h-[44px] px-5 py-2 bg-amber-500 hover:bg-amber-400 disabled:opacity-50 text-slate-950 font-bold text-sm rounded-lg flex items-center gap-1.5 cursor-pointer"
             >
-              <Play className="w-3.5 h-3.5" />
+              <Play className="w-4 h-4" />
               <span>{running ? `Running ${Math.round(progress * 100)}%` : 'Run ForgeMark'}</span>
             </button>
           </div>
 
           {/* Latest Score Readout */}
           {latest ? (
-            <div className="p-3 bg-[#121928] border border-white/10 rounded-lg space-y-2.5">
+            <div className="p-3.5 bg-[#121928] border border-white/10 rounded-lg space-y-2.5">
               <div className="flex items-center justify-between">
                 <div>
-                  <div className="text-[11px] text-slate-400">Latest ForgeMark Score</div>
+                  <div className="text-xs text-slate-400">Latest ForgeMark Score</div>
                   <div className="text-2xl font-bold font-mono-tabular text-amber-400">
                     {latest.totalScore.toLocaleString()}
                   </div>
                 </div>
                 <div className="text-right font-mono-tabular">
-                  <div className="text-white font-bold text-base">{latest.fps} FPS</div>
-                  <div className="text-[11px] text-slate-400">
+                  <div className="text-white font-bold text-lg">{latest.fps} FPS</div>
+                  <div className="text-xs text-slate-400">
                     1440p Ultra · {latest.os === 'pane-os' ? 'Pane OS' : 'Tux Lab'}
                   </div>
                 </div>
               </div>
 
-              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 font-mono-tabular">
-                <div className="p-2 bg-[#0b101a] rounded border border-white/8">
-                  <div className="text-[10px] text-slate-400 flex items-center gap-1">
-                    <Cpu className="w-3 h-3 text-sky-400" />
+              <div className="grid grid-cols-2 @sm:grid-cols-4 gap-2 font-mono-tabular">
+                <div className="p-2.5 bg-[#0b101a] rounded border border-white/8">
+                  <div className="text-xs text-slate-400 flex items-center gap-1">
+                    <Cpu className="w-3.5 h-3.5 text-sky-400" />
                     <span>CPU</span>
                   </div>
-                  <div className="text-white font-bold">{latest.cpuScore.toLocaleString()}</div>
+                  <div className="text-white font-bold text-sm">{latest.cpuScore.toLocaleString()}</div>
                 </div>
-                <div className="p-2 bg-[#0b101a] rounded border border-white/8">
-                  <div className="text-[10px] text-slate-400 flex items-center gap-1">
-                    <Flame className="w-3 h-3 text-amber-400" />
+                <div className="p-2.5 bg-[#0b101a] rounded border border-white/8">
+                  <div className="text-xs text-slate-400 flex items-center gap-1">
+                    <Flame className="w-3.5 h-3.5 text-amber-400" />
                     <span>GPU</span>
                   </div>
-                  <div className="text-white font-bold">{latest.gpuScore.toLocaleString()}</div>
+                  <div className="text-white font-bold text-sm">{latest.gpuScore.toLocaleString()}</div>
                 </div>
-                <div className="p-2 bg-[#0b101a] rounded border border-white/8">
-                  <div className="text-[10px] text-slate-400">RAM</div>
-                  <div className="text-white font-bold">{latest.ramScore.toLocaleString()}</div>
+                <div className="p-2.5 bg-[#0b101a] rounded border border-white/8">
+                  <div className="text-xs text-slate-400">RAM</div>
+                  <div className="text-white font-bold text-sm">{latest.ramScore.toLocaleString()}</div>
                 </div>
-                <div className="p-2 bg-[#0b101a] rounded border border-white/8">
-                  <div className="text-[10px] text-slate-400">DISK</div>
-                  <div className="text-white font-bold">{latest.diskScore.toLocaleString()}</div>
+                <div className="p-2.5 bg-[#0b101a] rounded border border-white/8">
+                  <div className="text-xs text-slate-400">DISK</div>
+                  <div className="text-white font-bold text-sm">{latest.diskScore.toLocaleString()}</div>
                 </div>
               </div>
             </div>
           ) : (
-            <div className="p-3 bg-[#121928] border border-white/10 rounded-lg text-slate-400">
+            <div className="p-3.5 bg-[#121928] border border-white/10 rounded-lg text-slate-300 text-xs">
               Press <span className="text-amber-300 font-semibold">Run ForgeMark</span> to execute animated CPU, GPU, RAM, and NVMe disk passes and record your score.
             </div>
           )}
@@ -506,11 +511,11 @@ export function ForgeMarkApp({
       {tab === 'compare' && (
         <div className="space-y-3">
           {latest && previous && (
-            <div className="p-3 bg-[#121928] border border-sky-400/30 rounded-lg space-y-2">
-              <div className="font-semibold text-white">
+            <div className="p-3.5 bg-[#121928] border border-sky-400/30 rounded-lg space-y-2">
+              <div className="font-semibold text-white text-sm">
                 Latest vs Previous Run Comparison
               </div>
-              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 font-mono-tabular">
+              <div className="grid grid-cols-2 @sm:grid-cols-4 gap-2 font-mono-tabular">
                 {(
                   [
                     { label: 'Total', cur: latest.totalScore, prev: previous.totalScore },
@@ -521,11 +526,11 @@ export function ForgeMarkApp({
                 ).map((item) => {
                   const diff = item.cur - item.prev;
                   return (
-                    <div key={item.label} className="p-2 bg-[#0b101a] rounded">
-                      <div className="text-[10px] text-slate-400">{item.label}</div>
-                      <div className="text-white font-bold">{item.cur.toLocaleString()}</div>
+                    <div key={item.label} className="p-2.5 bg-[#0b101a] rounded">
+                      <div className="text-xs text-slate-400">{item.label}</div>
+                      <div className="text-white font-bold text-sm">{item.cur.toLocaleString()}</div>
                       <div
-                        className={`text-[11px] ${
+                        className={`text-xs ${
                           diff >= 0 ? 'text-emerald-400' : 'text-rose-400'
                         }`}
                       >
@@ -540,29 +545,29 @@ export function ForgeMarkApp({
           )}
 
           {runs.length === 0 ? (
-            <div className="p-4 bg-[#121928] border border-white/10 rounded text-slate-400">
+            <div className="p-4 bg-[#121928] border border-white/10 rounded text-slate-400 text-xs">
               No saved runs yet. Complete a ForgeMark run first.
             </div>
           ) : (
-            <div className="space-y-1.5 max-h-60 overflow-y-auto rig-scroll">
+            <div className="space-y-2 max-h-64 overflow-y-auto rig-scroll">
               {runs.map((r, i) => (
                 <div
                   key={r.id}
-                  className="p-2.5 bg-[#121928] border border-white/10 rounded flex items-center justify-between font-mono-tabular"
+                  className="p-3 bg-[#121928] border border-white/10 rounded flex items-center justify-between font-mono-tabular"
                 >
                   <div>
-                    <div className="text-white font-semibold font-sans">
+                    <div className="text-white font-semibold font-sans text-sm">
                       #{runs.length - i} · {r.cpuLabel} + {r.gpuLabel}
                     </div>
-                    <div className="text-[11px] text-slate-400">
+                    <div className="text-xs text-slate-400">
                       CPU {r.cpuScore} · GPU {r.gpuScore} · RAM {r.ramScore} · Disk {r.diskScore}
                     </div>
                   </div>
                   <div className="text-right">
-                    <div className="text-amber-400 font-bold">
+                    <div className="text-amber-400 font-bold text-sm">
                       {r.totalScore.toLocaleString()} pts
                     </div>
-                    <div className="text-[11px] text-slate-400">{r.fps} FPS</div>
+                    <div className="text-xs text-slate-400">{r.fps} FPS</div>
                   </div>
                 </div>
               ))}
@@ -576,29 +581,29 @@ export function ForgeMarkApp({
           {leaderboardEntries.map((entry, idx) => (
             <div
               key={entry.id}
-              className={`p-2.5 rounded-lg border flex items-center justify-between gap-2 ${
+              className={`p-3 rounded-lg border flex items-center justify-between gap-2 ${
                 entry.isPlayer
                   ? 'bg-amber-500/15 border-amber-400/60'
                   : 'bg-[#121928] border-white/10'
               }`}
             >
               <div className="flex items-center gap-2.5 min-w-0">
-                <span className="w-6 h-6 rounded bg-[#0b101a] font-mono-tabular text-xs font-bold text-amber-300 flex items-center justify-center shrink-0">
+                <span className="w-7 h-7 rounded bg-[#0b101a] font-mono-tabular text-xs font-bold text-amber-300 flex items-center justify-center shrink-0">
                   #{idx + 1}
                 </span>
                 <div className="min-w-0">
-                  <div className="font-semibold text-white truncate flex items-center gap-1.5">
+                  <div className="font-semibold text-white text-sm truncate flex items-center gap-1.5">
                     <span>{entry.rigName}</span>
-                    {entry.isPlayer && <Award className="w-3.5 h-3.5 text-amber-400" />}
+                    {entry.isPlayer && <Award className="w-4 h-4 text-amber-400" />}
                   </div>
-                  <div className="text-[11px] text-slate-400 truncate">
+                  <div className="text-xs text-slate-400 truncate">
                     {entry.cpu} · {entry.gpu}
                   </div>
                 </div>
               </div>
               <div className="text-right font-mono-tabular shrink-0">
-                <div className="font-bold text-white">{entry.score.toLocaleString()}</div>
-                <div className="text-[11px] text-sky-300">{entry.fps} FPS</div>
+                <div className="font-bold text-white text-sm">{entry.score.toLocaleString()}</div>
+                <div className="text-xs text-sky-300">{entry.fps} FPS</div>
               </div>
             </div>
           ))}

@@ -1,9 +1,7 @@
 import {
   AlertTriangle,
-  ArrowDown,
-  ArrowLeft,
   ArrowRight,
-  ArrowUp,
+  Cable,
   Check,
   ChevronLeft,
   ChevronRight,
@@ -18,6 +16,7 @@ import {
   PanelRightClose,
   PanelRightOpen,
   Pause,
+  Phone,
   Play,
   Power,
   RotateCcw,
@@ -25,6 +24,7 @@ import {
   SlidersHorizontal,
   Sparkles,
   Trash2,
+  Unplug,
   Volume2,
   VolumeX,
   Wrench,
@@ -32,6 +32,7 @@ import {
 } from 'lucide-react';
 import { memo, useEffect, useRef, useState } from 'react';
 import {
+  CABLE_SPECS,
   CAMERA_PRESETS,
   CASE_FINISHES,
   CORE_SLOT_ORDER,
@@ -44,9 +45,12 @@ import {
 import {
   AnyHardwarePart,
   BuildMetrics,
+  CableConnections,
+  CableId,
   CameraPresetId,
   CaseFinishId,
   ClientContract,
+  FreeRoamActionState,
   GameMode,
   InstalledBuild,
   NavigationMode,
@@ -55,6 +59,7 @@ import {
   SlotId,
 } from '../types/hardware';
 import { canInstallPart } from '../utils/simulation';
+import { FreeRoamControls } from './FreeRoamControls';
 import { RigForgePartsShop } from './os/RigForgePartsShop';
 
 interface WorkbenchHUDProps {
@@ -102,8 +107,28 @@ interface WorkbenchHUDProps {
   navigationMode: NavigationMode;
   onChangeNavigationMode: (mode: NavigationMode) => void;
   onFreeRoamMove: (forward: number, strafe: number) => void;
+  freeRoamAction: FreeRoamActionState;
+  onFreeRoamPickUp: () => void;
+  onFreeRoamDrop: () => void;
+  onFreeRoamOpen: () => void;
+  onFreeRoamRotate: () => void;
+  onFreeRoamJump: () => void;
+  onFreeRoamCrouch: () => void;
+  onFreeRoamToggleDoor?: () => void;
+  hideFreeRoamControls?: boolean;
+  onOrderDelivery?: (parts: AnyHardwarePart[]) => void;
+  looseParts?: { itemId: string; part: AnyHardwarePart }[];
+  onSellLoosePart?: (itemId: string) => void;
+  cables: CableConnections;
+  selectedPlugCableId: CableId | null;
+  onSelectPlugCable: (id: CableId | null) => void;
+  onConnectCable: (id: CableId) => void;
+  onDisconnectCable: (id: CableId) => void;
+  onCableModeChange?: (active: boolean) => void;
   hudNotice?: string | null;
   onDismissNotice?: () => void;
+  onOpenPhone?: () => void;
+  joystickSize?: number;
 }
 
 function getPartFooterMetric(part: AnyHardwarePart): string {
@@ -118,6 +143,8 @@ function getPartFooterMetric(part: AnyHardwarePart): string {
       return `${part.weightGrams}g · ${Math.round(part.dpiMax / 1000)}K DPI`;
     case 'headset':
       return part.wireless ? '2.4GHz Wireless' : 'Wired Analog';
+    case 'router':
+      return `${part.speedMbps} Mbps${part.hasWifi ? ' · Wi-Fi' : ' · LAN'}`;
     default:
       return `${part.wattage}W TDP`;
   }
@@ -164,14 +191,34 @@ export const WorkbenchHUD = memo(function WorkbenchHUD({
   navigationMode,
   onChangeNavigationMode,
   onFreeRoamMove,
+  freeRoamAction,
+  onFreeRoamPickUp,
+  onFreeRoamDrop,
+  onFreeRoamOpen,
+  onFreeRoamRotate,
+  onFreeRoamJump,
+  onFreeRoamCrouch,
+  onFreeRoamToggleDoor,
+  hideFreeRoamControls = false,
+  onOrderDelivery,
+  looseParts = [],
+  onSellLoosePart,
+  cables,
+  selectedPlugCableId,
+  onSelectPlugCable,
+  onConnectCable,
+  onDisconnectCable,
+  onCableModeChange,
   hudNotice,
   onDismissNotice,
+  onOpenPhone,
+  joystickSize,
 }: WorkbenchHUDProps) {
   const initialTab = PERIPHERAL_SLOT_ORDER.some((s) => s.id === activeSlot)
     ? 'peripheral'
     : 'core';
   const [dockTab, setDockTab] = useState<
-    'core' | 'peripheral' | 'prebuilts' | 'studio'
+    'core' | 'peripheral' | 'cables' | 'prebuilts' | 'studio'
   >(initialTab);
   const [prebuiltIncludePeripherals, setPrebuiltIncludePeripherals] =
     useState(true);
@@ -185,6 +232,10 @@ export const WorkbenchHUD = memo(function WorkbenchHUD({
       setDockTab(isPeriph ? 'peripheral' : 'core');
     }
   }, [activeSlot]);
+
+  useEffect(() => {
+    onCableModeChange?.(navigationMode === 'build' && dockOpen && dockTab === 'cables');
+  }, [navigationMode, dockOpen, dockTab, onCableModeChange]);
 
   // When looking straight at the 3D monitor OS with drawer collapsed, MonitorViewportShell renders the unified top bar
   if (monitorModeActive && !dockOpen && navigationMode === 'build') {
@@ -244,7 +295,13 @@ export const WorkbenchHUD = memo(function WorkbenchHUD({
     onSelectSlot(categorySlots[nextIdx].id, true);
   };
 
-  const stopRoamMove = () => onFreeRoamMove(0, 0);
+  const applicableCables = CABLE_SPECS.filter((spec) =>
+    spec.requiredSlots.every((s) => Boolean(build[s])),
+  );
+  const unpluggedCables = applicableCables.filter((s) => !cables[s.id]);
+  const selectedPlugSpec = selectedPlugCableId
+    ? CABLE_SPECS.find((s) => s.id === selectedPlugCableId) ?? null
+    : null;
 
   return (
     <div className="absolute inset-0 z-10 pointer-events-none">
@@ -361,6 +418,18 @@ export const WorkbenchHUD = memo(function WorkbenchHUD({
               <span className="hidden md:inline">Parts Shop</span>
             </button>
 
+            {onOpenPhone && (
+              <button
+                type="button"
+                onClick={onOpenPhone}
+                title="Open 3D Samsung S26 Ultra (Messages, Shop, Bank, Crypto, Camera)"
+                className="h-8 px-2.5 bg-gradient-to-r from-purple-600 to-indigo-600 hover:from-purple-500 hover:to-indigo-500 border border-purple-400/40 rounded-lg text-white flex items-center gap-1.5 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer shadow-md"
+              >
+                <Phone className="w-3.5 h-3.5 text-purple-200" />
+                <span className="hidden sm:inline">Phone</span>
+              </button>
+            )}
+
             <button
               type="button"
               onClick={onTogglePower}
@@ -447,16 +516,22 @@ export const WorkbenchHUD = memo(function WorkbenchHUD({
         </div>
       )}
 
-      {/* Non-blocking Workbench Notice */}
+      {/* Non-blocking Workbench Notice (bottom-left so it never overlaps drawer tabs or Pre-Built) */}
       {hudNotice && (
-        <div className="absolute top-14 left-1/2 -translate-x-1/2 z-20 pointer-events-auto bg-[#151b26]/95 border border-amber-400/45 text-amber-200 rounded-lg px-3.5 py-2 text-xs flex items-center gap-2.5 shadow-xl max-w-md">
+        <div
+          className={`absolute bottom-3 left-3 z-25 pointer-events-auto bg-[#151b26]/95 border border-amber-400/45 text-amber-200 rounded-lg px-3.5 py-2 text-xs flex items-center gap-2.5 shadow-xl ${
+            navigationMode === 'build' && dockOpen
+              ? 'max-w-[calc(100vw-360px)]'
+              : 'max-w-md'
+          }`}
+        >
           <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0" />
           <span>{hudNotice}</span>
           {onDismissNotice && (
             <button
               type="button"
               onClick={onDismissNotice}
-              className="p-0.5 hover:text-white cursor-pointer"
+              className="p-1 hover:text-white cursor-pointer"
             >
               <X className="w-3.5 h-3.5" />
             </button>
@@ -466,73 +541,12 @@ export const WorkbenchHUD = memo(function WorkbenchHUD({
 
       {/* Right-Side Collapsible Build Drawer (Zero occlusion over 3D PC & Monitor) */}
       {navigationMode === 'build' && dockOpen && (
-        <aside className="absolute top-13 right-3 bottom-3 w-[306px] sm:w-[336px] pointer-events-auto bg-[#11151d]/94 border border-white/12 rounded-xl shadow-2xl flex flex-col overflow-hidden">
-          {/* Drawer Header: Tabs + Utility Icons */}
-          <div className="p-2 border-b border-white/10 flex items-center justify-between gap-1.5 bg-[#0d1118] shrink-0">
-            <div className="inline-flex p-0.5 bg-[#070a0f] border border-white/10 rounded-lg min-w-0">
-              <button
-                type="button"
-                onClick={() => handleOpenCategory('core')}
-                title="PC Components"
-                className={`flex items-center gap-1 px-2 py-1 text-[11px] font-medium rounded-md transition-colors whitespace-nowrap cursor-pointer ${
-                  dockTab === 'core'
-                    ? 'bg-slate-800 text-white'
-                    : 'text-slate-400 hover:text-slate-200'
-                }`}
-              >
-                <Cpu className="w-3 h-3 text-amber-400" />
-                <span>PC</span>
-                <span className="font-mono-tabular text-[10px] text-slate-400">
-                  {metrics.installedCount}/7
-                </span>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => handleOpenCategory('peripheral')}
-                title="Desk Peripherals"
-                className={`flex items-center gap-1 px-2 py-1 text-[11px] font-medium rounded-md transition-colors whitespace-nowrap cursor-pointer ${
-                  dockTab === 'peripheral'
-                    ? 'bg-slate-800 text-white'
-                    : 'text-slate-400 hover:text-slate-200'
-                }`}
-              >
-                <Monitor className="w-3 h-3 text-sky-400" />
-                <span>Desk</span>
-                <span className="font-mono-tabular text-[10px] text-slate-400">
-                  {metrics.peripheralCount}/4
-                </span>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => setDockTab('prebuilts')}
-                title="Pre-Built PC Rigs"
-                className={`flex items-center gap-1 px-2 py-1 text-[11px] font-medium rounded-md transition-colors whitespace-nowrap cursor-pointer ${
-                  dockTab === 'prebuilts'
-                    ? 'bg-slate-800 text-white'
-                    : 'text-slate-400 hover:text-slate-200'
-                }`}
-              >
-                <Layers className="w-3 h-3 text-emerald-400" />
-                <span>Pre-Built</span>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => setDockTab('studio')}
-                title="Case Finish, ARGB & Exploded View"
-                className={`flex items-center gap-1 px-2 py-1 text-[11px] font-medium rounded-md transition-colors whitespace-nowrap cursor-pointer ${
-                  dockTab === 'studio'
-                    ? 'bg-slate-800 text-white'
-                    : 'text-slate-400 hover:text-slate-200'
-                }`}
-              >
-                <SlidersHorizontal className="w-3 h-3 text-slate-300" />
-              </button>
-            </div>
-
-            {/* Compact Drawer Utilities (Glass, Sound, Reset) */}
+        <aside className="absolute top-14 right-3 bottom-3 w-[312px] sm:w-[348px] z-20 pointer-events-auto bg-[#11151d]/95 border border-white/12 rounded-xl shadow-2xl flex flex-col overflow-hidden">
+          {/* Drawer Header Top Row: Label + Utilities */}
+          <div className="px-2.5 pt-2 pb-1.5 bg-[#0d1118] flex items-center justify-between gap-2 shrink-0">
+            <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+              Workbench Drawer
+            </span>
             <div className="flex items-center gap-1 shrink-0">
               <button
                 type="button"
@@ -565,6 +579,100 @@ export const WorkbenchHUD = memo(function WorkbenchHUD({
                 className="p-1.5 bg-[#151b26] hover:bg-rose-500/20 border border-white/10 hover:border-rose-400/40 rounded-md text-slate-300 hover:text-rose-200 cursor-pointer"
               >
                 <RotateCcw className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          </div>
+
+          {/* Dedicated Full-Width 5-Tab Navigation Row (All tabs always visible & unobstructed) */}
+          <div className="px-2 pb-2 border-b border-white/10 bg-[#0d1118] shrink-0">
+            <div className="grid grid-cols-5 gap-1 p-0.5 bg-[#070a0f] border border-white/10 rounded-lg">
+              <button
+                type="button"
+                onClick={() => handleOpenCategory('core')}
+                title="PC Components"
+                className={`flex items-center justify-center gap-1 min-h-[34px] px-1 text-[11px] font-medium rounded-md transition-colors whitespace-nowrap cursor-pointer ${
+                  dockTab === 'core'
+                    ? 'bg-slate-800 text-white'
+                    : 'text-slate-400 hover:text-slate-200'
+                }`}
+              >
+                <Cpu className="w-3 h-3 text-amber-400 shrink-0" />
+                <span>PC</span>
+                <span className="font-mono-tabular text-[10px] text-slate-400">
+                  {metrics.installedCount}/7
+                </span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => handleOpenCategory('peripheral')}
+                title="Desk Peripherals"
+                className={`flex items-center justify-center gap-1 min-h-[34px] px-1 text-[11px] font-medium rounded-md transition-colors whitespace-nowrap cursor-pointer ${
+                  dockTab === 'peripheral'
+                    ? 'bg-slate-800 text-white'
+                    : 'text-slate-400 hover:text-slate-200'
+                }`}
+              >
+                <Monitor className="w-3 h-3 text-sky-400 shrink-0" />
+                <span>Desk</span>
+                <span className="font-mono-tabular text-[10px] text-slate-400">
+                  {metrics.peripheralCount}/4
+                </span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setDockTab('cables');
+                  if (!cables['psu-mains'] && build.psu && autoFrame) {
+                    onSelectCamera('psu');
+                  }
+                }}
+                title="Plug In Power, Data & Display Cables by Hand"
+                className={`flex items-center justify-center gap-1 min-h-[34px] px-1 text-[11px] font-medium rounded-md transition-colors whitespace-nowrap cursor-pointer ${
+                  dockTab === 'cables'
+                    ? 'bg-slate-800 text-white'
+                    : unpluggedCables.length > 0
+                    ? 'text-amber-300 hover:text-white'
+                    : 'text-slate-400 hover:text-slate-200'
+                }`}
+              >
+                <Cable className="w-3 h-3 text-cyan-400 shrink-0" />
+                <span>Cable</span>
+                {applicableCables.length > 0 && (
+                  <span className="font-mono-tabular text-[10px]">
+                    {applicableCables.length - unpluggedCables.length}/
+                    {applicableCables.length}
+                  </span>
+                )}
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setDockTab('prebuilts')}
+                title="Pre-Built PC Rigs"
+                className={`flex items-center justify-center gap-1 min-h-[34px] px-1 text-[11px] font-semibold rounded-md transition-colors whitespace-nowrap cursor-pointer ${
+                  dockTab === 'prebuilts'
+                    ? 'bg-emerald-500/20 text-emerald-200 border border-emerald-400/30'
+                    : 'text-slate-300 hover:text-white'
+                }`}
+              >
+                <Layers className="w-3 h-3 text-emerald-400 shrink-0" />
+                <span>PreBuilt</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setDockTab('studio')}
+                title="Case Finish, ARGB & Exploded View"
+                className={`flex items-center justify-center gap-1 min-h-[34px] px-1 text-[11px] font-medium rounded-md transition-colors whitespace-nowrap cursor-pointer ${
+                  dockTab === 'studio'
+                    ? 'bg-slate-800 text-white'
+                    : 'text-slate-400 hover:text-slate-200'
+                }`}
+              >
+                <SlidersHorizontal className="w-3 h-3 text-slate-300 shrink-0" />
+                <span>Look</span>
               </button>
             </div>
           </div>
@@ -623,7 +731,117 @@ export const WorkbenchHUD = memo(function WorkbenchHUD({
 
           {/* Drawer Scrollable Body */}
           <div className="flex-1 min-h-0 overflow-y-auto rig-scroll p-2.5 space-y-2.5">
-            {dockTab === 'prebuilts' ? (
+            {dockTab === 'cables' ? (
+              <div className="space-y-2.5">
+                <div className="bg-[#0b0e14]/85 border border-white/10 rounded-lg p-2.5 space-y-1">
+                  <div className="flex items-center justify-between text-xs font-semibold text-white">
+                    <span>Manual Cable Wiring</span>
+                    <span className="font-mono-tabular text-[11px] text-cyan-300">
+                      {applicableCables.length - unpluggedCables.length}/
+                      {applicableCables.length} Plugged
+                    </span>
+                  </div>
+                  <p className="text-[11px] text-slate-400 m-0 leading-snug">
+                    {selectedPlugSpec
+                      ? `Holding ${selectedPlugSpec.plugLabel}. Tap "${selectedPlugSpec.portLabel}" below or tap the cyan port in 3D!`
+                      : 'Step 1: Tap a loose plug below (or in 3D). Step 2: Tap its matching port.'}
+                  </p>
+                </div>
+
+                {applicableCables.length === 0 ? (
+                  <div className="text-xs text-slate-400 p-3 bg-[#151b26] rounded-lg border border-white/10">
+                    Install components first to wire their power, drive, video,
+                    and USB cables.
+                  </div>
+                ) : (
+                  <div className="space-y-2">
+                    {applicableCables.map((spec) => {
+                      const isConnected = cables[spec.id];
+                      const isPlugSelected = selectedPlugCableId === spec.id;
+
+                      return (
+                        <div
+                          key={spec.id}
+                          className={`p-2 rounded-lg border space-y-1.5 ${
+                            isConnected
+                              ? 'bg-emerald-500/8 border-emerald-500/35'
+                              : isPlugSelected
+                              ? 'bg-amber-500/12 border-amber-400/60'
+                              : 'bg-[#151b26] border-white/10'
+                          }`}
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <div className="flex items-center gap-1.5 min-w-0">
+                              <span
+                                className="w-2.5 h-2.5 rounded-xs shrink-0"
+                                style={{ backgroundColor: spec.colorHex }}
+                              />
+                              <span className="text-xs font-semibold text-white truncate">
+                                {spec.label}
+                              </span>
+                            </div>
+                            {isConnected ? (
+                              <button
+                                type="button"
+                                onClick={() => onDisconnectCable(spec.id)}
+                                className="px-2 py-0.5 rounded bg-rose-500/15 hover:bg-rose-500/30 border border-rose-400/30 text-[10px] font-medium text-rose-200 flex items-center gap-1 cursor-pointer shrink-0"
+                              >
+                                <Unplug className="w-3 h-3" />
+                                <span>Unplug</span>
+                              </button>
+                            ) : (
+                              <span className="text-[10px] font-mono-tabular text-amber-300 shrink-0">
+                                Unplugged
+                              </span>
+                            )}
+                          </div>
+
+                          {!isConnected && (
+                            <>
+                              <div className="text-[10px] text-rose-300/90 leading-tight">
+                                Missing effect: {spec.missingEffect}
+                              </div>
+                              <div className="grid grid-cols-2 gap-1.5 pt-0.5">
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    onSelectPlugCable(
+                                      isPlugSelected ? null : spec.id,
+                                    );
+                                    if (!isPlugSelected && autoFrame) {
+                                      onSelectCamera(spec.cameraFocus);
+                                    }
+                                  }}
+                                  className={`py-1.5 px-2 rounded text-[11px] font-semibold border cursor-pointer truncate ${
+                                    isPlugSelected
+                                      ? 'bg-amber-500 text-slate-950 border-amber-300'
+                                      : 'bg-[#0b0e14] hover:bg-slate-800 text-slate-200 border-white/15'
+                                  }`}
+                                >
+                                  1. {spec.plugLabel}
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={!isPlugSelected}
+                                  onClick={() => onConnectCable(spec.id)}
+                                  className={`py-1.5 px-2 rounded text-[11px] font-semibold border truncate ${
+                                    isPlugSelected
+                                      ? 'bg-cyan-400 hover:bg-cyan-300 text-slate-950 border-cyan-200 cursor-pointer'
+                                      : 'bg-[#0b0e14]/60 text-slate-500 border-white/8 cursor-not-allowed'
+                                  }`}
+                                >
+                                  2. {spec.portLabel}
+                                </button>
+                              </div>
+                            </>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            ) : dockTab === 'prebuilts' ? (
               <div className="space-y-2">
                 <div className="flex items-center justify-between gap-1.5">
                   <span className="text-[11px] font-medium text-slate-300">
@@ -671,6 +889,7 @@ export const WorkbenchHUD = memo(function WorkbenchHUD({
                             'keyboard',
                             'mouse',
                             'headset',
+                            'router',
                           ]
                         : [
                             'motherboard',
@@ -1057,61 +1276,33 @@ export const WorkbenchHUD = memo(function WorkbenchHUD({
         </aside>
       )}
 
-      {/* Unobtrusive Free Roam Workshop Controls */}
-      {navigationMode === 'freeroam' && (
+      {/* Multi-Touch Free Roam Controls (hidden when using monitor, BIOS, shop, or menus) */}
+      {navigationMode === 'freeroam' && !shopOpen && !hideFreeRoamControls && (
         <>
-          <div className="absolute bottom-3 left-3 pointer-events-none bg-[#0b0e14]/82 border border-white/10 rounded-lg px-3 py-1.5 text-[11px] text-slate-300 font-mono-tabular">
-            WASD / Arrows Move · Shift Sprint · Drag Look · Click any PC part to return to Build Orbit
-          </div>
-
-          <div className="absolute bottom-3 right-3 pointer-events-auto grid grid-cols-3 gap-1 bg-[#0b0e14]/82 border border-white/10 rounded-xl p-1.5 select-none">
-            <div />
-            <button
-              type="button"
-              onPointerDown={() => onFreeRoamMove(1, 0)}
-              onPointerUp={stopRoamMove}
-              onPointerLeave={stopRoamMove}
-              onPointerCancel={stopRoamMove}
-              title="Walk Forward (W)"
-              className="w-9 h-9 bg-[#161d29] hover:bg-emerald-500/25 active:bg-emerald-500 active:text-slate-950 border border-white/12 rounded-lg flex items-center justify-center text-slate-200 cursor-pointer"
-            >
-              <ArrowUp className="w-4 h-4" />
-            </button>
-            <div />
-            <button
-              type="button"
-              onPointerDown={() => onFreeRoamMove(0, -1)}
-              onPointerUp={stopRoamMove}
-              onPointerLeave={stopRoamMove}
-              onPointerCancel={stopRoamMove}
-              title="Strafe Left (A)"
-              className="w-9 h-9 bg-[#161d29] hover:bg-emerald-500/25 active:bg-emerald-500 active:text-slate-950 border border-white/12 rounded-lg flex items-center justify-center text-slate-200 cursor-pointer"
-            >
-              <ArrowLeft className="w-4 h-4" />
-            </button>
-            <button
-              type="button"
-              onPointerDown={() => onFreeRoamMove(-1, 0)}
-              onPointerUp={stopRoamMove}
-              onPointerLeave={stopRoamMove}
-              onPointerCancel={stopRoamMove}
-              title="Walk Backward (S)"
-              className="w-9 h-9 bg-[#161d29] hover:bg-emerald-500/25 active:bg-emerald-500 active:text-slate-950 border border-white/12 rounded-lg flex items-center justify-center text-slate-200 cursor-pointer"
-            >
-              <ArrowDown className="w-4 h-4" />
-            </button>
-            <button
-              type="button"
-              onPointerDown={() => onFreeRoamMove(0, 1)}
-              onPointerUp={stopRoamMove}
-              onPointerLeave={stopRoamMove}
-              onPointerCancel={stopRoamMove}
-              title="Strafe Right (D)"
-              className="w-9 h-9 bg-[#161d29] hover:bg-emerald-500/25 active:bg-emerald-500 active:text-slate-950 border border-white/12 rounded-lg flex items-center justify-center text-slate-200 cursor-pointer"
-            >
-              <ArrowRight className="w-4 h-4" />
-            </button>
-          </div>
+          {onOpenPhone && (
+            <div className="absolute top-14 right-3 pointer-events-auto z-30">
+              <button
+                type="button"
+                onClick={onOpenPhone}
+                title="Open Smartphone"
+                className="w-12 h-12 rounded-full bg-gradient-to-tr from-purple-600 to-indigo-600 hover:from-purple-500 hover:to-indigo-500 border-2 border-purple-300 text-white flex items-center justify-center shadow-2xl transition-transform active:scale-95 cursor-pointer"
+              >
+                <Phone className="w-5 h-5" />
+              </button>
+            </div>
+          )}
+          <FreeRoamControls
+            actionState={freeRoamAction}
+            joystickSize={joystickSize}
+            onMove={onFreeRoamMove}
+            onPickUp={onFreeRoamPickUp}
+            onDrop={onFreeRoamDrop}
+            onOpen={onFreeRoamOpen}
+            onRotate={onFreeRoamRotate}
+            onJump={onFreeRoamJump}
+            onCrouch={onFreeRoamCrouch}
+            onToggleDoor={onFreeRoamToggleDoor}
+          />
         </>
       )}
 
@@ -1122,7 +1313,12 @@ export const WorkbenchHUD = memo(function WorkbenchHUD({
             <div className="h-10 bg-[#0b1019] border-b border-white/10 px-4 flex items-center justify-between text-xs text-slate-300 shrink-0">
               <div className="flex items-center gap-2 font-medium">
                 <ShoppingBag className="w-3.5 h-3.5 text-[#ff9f1c]" />
-                <span>RigForge Parts Shop · Direct Workbench Delivery</span>
+                <span>
+                  RigForge Parts Shop ·{' '}
+                  {mode === 'sandbox'
+                    ? 'Sandbox ($0 Free Delivery)'
+                    : 'Workshop Door Delivery'}
+                </span>
               </div>
               <button
                 type="button"
@@ -1138,6 +1334,13 @@ export const WorkbenchHUD = memo(function WorkbenchHUD({
                 build={build}
                 onInstallPart={onInstallPart}
                 onInstallParts={onInstallParts}
+                onOrderDelivery={(parts) => {
+                  onOrderDelivery?.(parts);
+                  setShopOpen(false);
+                }}
+                sandboxFree={mode === 'sandbox'}
+                looseParts={looseParts}
+                onSellLoosePart={onSellLoosePart}
               />
             </div>
           </div>

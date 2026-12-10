@@ -1,7 +1,10 @@
 import {
+  CABLE_SPECS,
   CORE_SLOT_ORDER,
+  createDefaultCables,
   DEFAULT_BIOS_SETTINGS,
   HARDWARE_CATALOG,
+  ISP_PLANS,
   PERIPHERAL_SLOT_ORDER,
   SLOT_ORDER,
 } from '../data/catalog';
@@ -10,17 +13,22 @@ import {
   BiosSettings,
   BootStage,
   BuildMetrics,
+  CableConnections,
   ClientContract,
   CompatibilityIssue,
   CoolerPart,
   CpuPart,
   GpuPart,
+  GraphicsQualityPreset,
   InstalledBuild,
+  InternetStatus,
+  IspPlanId,
   MonitorPart,
   MotherboardPart,
   PostBeepType,
   PsuPart,
   RamPart,
+  RouterPart,
   SsdPart,
   StorageDrive,
   SystemSoftwareState,
@@ -253,6 +261,7 @@ export function createInitialSoftwareState(
     paneWallpaper: 'obsidian',
     powerPlan: 'balanced',
     vfs: createInitialVfs(),
+    installedGames: [],
   };
 }
 
@@ -330,6 +339,7 @@ export function evaluateBuild(
   build: InstalledBuild,
   bios: BiosSettings = DEFAULT_BIOS_SETTINGS,
   software?: SystemSoftwareState,
+  cables: CableConnections = createDefaultCables(true),
 ): BuildMetrics {
   const issues: CompatibilityIssue[] = [];
   const mobo = build.motherboard as MotherboardPart | undefined;
@@ -343,6 +353,9 @@ export function evaluateBuild(
   const coreParts = CORE_SLOT_ORDER.map((s) => build[s.id]).filter(
     Boolean,
   ) as AnyHardwarePart[];
+  const deskPeripheralCount = (
+    ['monitor', 'keyboard', 'mouse', 'headset'] as const
+  ).filter((slotId) => Boolean(build[slotId])).length;
   const peripheralParts = PERIPHERAL_SLOT_ORDER.map((s) => build[s.id]).filter(
     Boolean,
   ) as AnyHardwarePart[];
@@ -530,13 +543,37 @@ export function evaluateBuild(
       )
     : 0;
 
+  // Check required power & data cables for installed components
+  const missingCableIds: string[] = [];
+  for (const spec of CABLE_SPECS) {
+    const slotsPresent = spec.requiredSlots.every((s) => Boolean(build[s]));
+    if (slotsPresent && !cables[spec.id]) {
+      // If motherboard supports Wi-Fi, LAN Ethernet is optional
+      if (spec.id === 'lan-ethernet' && mobo?.wifiSupported) {
+        continue;
+      }
+      missingCableIds.push(spec.id);
+      const isCoreFault =
+        spec.id === 'psu-mains' ||
+        spec.id === 'atx-24pin' ||
+        spec.id === 'eps-cpu' ||
+        spec.id === 'pcie-gpu' ||
+        spec.id === 'drive-data';
+      issues.push({
+        id: `cable-${spec.id}`,
+        severity: isCoreFault ? 'error' : 'warning',
+        message: `${spec.label} unplugged — ${spec.missingEffect}`,
+      });
+    }
+  }
+
   const missingCore = CORE_SLOT_ORDER.filter((s) => !build[s.id]);
   const hasErrors = issues.some((i) => i.severity === 'error');
   const canBoot = missingCore.length === 0 && !hasErrors;
 
   return {
     installedCount: coreParts.length,
-    peripheralCount: peripheralParts.length,
+    peripheralCount: deskPeripheralCount,
     corePrice,
     peripheralPrice,
     totalPrice,
@@ -568,6 +605,10 @@ export interface PostDiagnosticResult {
   headline: string;
   logs: string[];
   hasMonitor: boolean;
+  displaySignal: boolean;
+  driveConnected: boolean;
+  keyboardConnected: boolean;
+  mouseConnected: boolean;
   availableOses: ('pane-os' | 'tux-lab')[];
   firstBootDevice: 'nvme' | 'usb' | 'network';
 }
@@ -576,13 +617,18 @@ export function evaluatePost(
   build: InstalledBuild,
   bios: BiosSettings,
   software: SystemSoftwareState,
+  cables: CableConnections = createDefaultCables(true),
 ): PostDiagnosticResult {
-  const metrics = evaluateBuild(build, bios, software);
+  const metrics = evaluateBuild(build, bios, software, cables);
   const logs: string[] = [
     'RigForge UEFI BIOS v2.40 — Power-On Self Test',
   ];
+  const displaySignal = Boolean(build.monitor && build.gpu && cables.displayport);
+  const keyboardConnected = Boolean(build.keyboard && build.motherboard && cables['usb-keyboard']);
+  const mouseConnected = Boolean(build.mouse && build.motherboard && cables['usb-mouse']);
+  const driveConnected = Boolean(build.ssd && build.motherboard && cables['drive-data']);
 
-  if (!build.psu || !build.motherboard) {
+  if (!build.psu || !cables['psu-mains']) {
     return {
       canPowerOn: false,
       postPassed: false,
@@ -590,9 +636,38 @@ export function evaluatePost(
       ledFault: 'PSU',
       headline: !build.psu
         ? 'No Power Supply installed — cannot energize motherboard rails.'
-        : 'No Motherboard installed — ATX 24-pin standby rail open.',
-      logs: [...logs, '[FAIL] 12V/5V standby check failed.'],
+        : 'AC Mains Power Cord unplugged — plug IEC C13 cord into PSU AC Inlet.',
+      logs: [
+        ...logs,
+        !build.psu
+          ? '[FAIL] No PSU present.'
+          : '[FAIL] AC 120V/230V mains input disconnected.',
+      ],
       hasMonitor: Boolean(build.monitor),
+      displaySignal: false,
+      driveConnected,
+      keyboardConnected,
+      mouseConnected,
+      availableOses: [],
+      firstBootDevice: bios.bootOrder[0],
+    };
+  }
+
+  if (!build.motherboard || !cables['atx-24pin']) {
+    return {
+      canPowerOn: false,
+      postPassed: false,
+      beepCode: 'psu-trip',
+      ledFault: 'PSU',
+      headline: !build.motherboard
+        ? 'No Motherboard installed — ATX 24-pin standby rail open.'
+        : '24-Pin ATX Motherboard cable unplugged — plug into ATX_PWR header.',
+      logs: [...logs, '[FAIL] 12V/5V ATX_PWR 24-pin standby check failed.'],
+      hasMonitor: Boolean(build.monitor),
+      displaySignal: false,
+      driveConnected,
+      keyboardConnected,
+      mouseConnected,
       availableOses: [],
       firstBootDevice: bios.bootOrder[0],
     };
@@ -611,6 +686,10 @@ export function evaluatePost(
         `[FAIL] PSU OCP Trip: ${metrics.estimatedDrawW}W exceeds capacity.`,
       ],
       hasMonitor: Boolean(build.monitor),
+      displaySignal: false,
+      driveConnected,
+      keyboardConnected,
+      mouseConnected,
       availableOses: [],
       firstBootDevice: bios.bootOrder[0],
     };
@@ -619,15 +698,26 @@ export function evaluatePost(
   logs.push(`[OK] Power Rail: ${(build.psu as PsuPart).capacityW}W nominal`);
   logs.push(`[OK] Board: ${build.motherboard.brand} ${build.motherboard.name}`);
 
-  if (!build.cpu) {
+  if (!build.cpu || !cables['eps-cpu']) {
     return {
       canPowerOn: true,
       postPassed: false,
       beepCode: 'no-cpu',
       ledFault: 'CPU',
-      headline: 'POST Halt (5 Beeps): No CPU detected in socket.',
-      logs: [...logs, '[FAIL] EZ-Debug CPU LED solid — Install processor.'],
+      headline: !build.cpu
+        ? 'POST Halt (5 Beeps): No CPU detected in socket.'
+        : 'POST Halt (5 Beeps): 8-Pin EPS CPU Power cable is unplugged.',
+      logs: [
+        ...logs,
+        !build.cpu
+          ? '[FAIL] EZ-Debug CPU LED solid — Install processor.'
+          : '[FAIL] CPU_PWR 8-pin rail dead — Plug in 8-Pin EPS cable.',
+      ],
       hasMonitor: Boolean(build.monitor),
+      displaySignal,
+      driveConnected,
+      keyboardConnected,
+      mouseConnected,
       availableOses: [],
       firstBootDevice: bios.bootOrder[0],
     };
@@ -644,6 +734,10 @@ export function evaluatePost(
       headline: `POST Halt (5 Beeps): CPU socket ${cpu.socket} incompatible with ${mobo.socket}.`,
       logs: [...logs, `[FAIL] Socket mismatch (${cpu.socket} vs ${mobo.socket}).`],
       hasMonitor: Boolean(build.monitor),
+      displaySignal,
+      driveConnected,
+      keyboardConnected,
+      mouseConnected,
       availableOses: [],
       firstBootDevice: bios.bootOrder[0],
     };
@@ -662,6 +756,10 @@ export function evaluatePost(
       headline: 'POST Halt (3 Beeps): No DDR5 memory detected.',
       logs: [...logs, '[FAIL] EZ-Debug DRAM LED solid — Install RAM kit.'],
       hasMonitor: Boolean(build.monitor),
+      displaySignal,
+      driveConnected,
+      keyboardConnected,
+      mouseConnected,
       availableOses: [],
       firstBootDevice: bios.bootOrder[0],
     };
@@ -681,6 +779,10 @@ export function evaluatePost(
       headline: 'POST Halt: CPU Fan / Cooler missing — thermal protection active.',
       logs: [...logs, '[FAIL] CPU_FAN header RPM = 0. Install CPU cooler.'],
       hasMonitor: Boolean(build.monitor),
+      displaySignal,
+      driveConnected,
+      keyboardConnected,
+      mouseConnected,
       availableOses: [],
       firstBootDevice: bios.bootOrder[0],
     };
@@ -688,15 +790,26 @@ export function evaluatePost(
 
   logs.push(`[OK] Cooling: ${build.cooler.brand} ${build.cooler.name} (${metrics.fanRpm} RPM)`);
 
-  if (!build.gpu) {
+  if (!build.gpu || !cables['pcie-gpu']) {
     return {
       canPowerOn: true,
       postPassed: false,
       beepCode: 'no-gpu',
       ledFault: 'VGA',
-      headline: 'POST Halt (1 Long, 3 Short Beeps): No VGA / Graphics Card found.',
-      logs: [...logs, '[FAIL] EZ-Debug VGA LED solid — Install GPU in PCIe x16.'],
+      headline: !build.gpu
+        ? 'POST Halt (1 Long, 3 Short Beeps): No VGA / Graphics Card found.'
+        : 'POST Halt (VGA Fault): GPU PCIe / 12VHPWR power cable is unplugged.',
+      logs: [
+        ...logs,
+        !build.gpu
+          ? '[FAIL] EZ-Debug VGA LED solid — Install GPU in PCIe x16.'
+          : '[FAIL] GPU PCIe external power missing — Plug 12VHPWR cable.',
+      ],
       hasMonitor: Boolean(build.monitor),
+      displaySignal: false,
+      driveConnected,
+      keyboardConnected,
+      mouseConnected,
       availableOses: [],
       firstBootDevice: bios.bootOrder[0],
     };
@@ -705,23 +818,37 @@ export function evaluatePost(
   logs.push(`[OK] Graphics: ${build.gpu.brand} ${build.gpu.name}`);
 
   const ssd = build.ssd as SsdPart | undefined;
-  const availableOses = ssd ? getInstalledOses(software.drives) : [];
-  if (ssd) {
+  const availableOses = ssd && driveConnected ? getInstalledOses(software.drives) : [];
+  if (ssd && driveConnected) {
     logs.push(`[OK] NVMe0: ${ssd.brand} ${ssd.name} (${ssd.capacityTb}TB)`);
+  } else if (ssd && !driveConnected) {
+    logs.push('[FAIL] NVMe0: Drive SATA/M.2 cable unplugged — Drive undetected');
   } else {
     logs.push('[WARN] NVMe0: Empty — No internal SSD installed');
   }
   logs.push('[OK] USB0: RigForge Live USB Installer (32GB)');
+  if (!keyboardConnected) {
+    logs.push('[WARN] USB-KB: No Keyboard cable connected');
+  }
+  if (!mouseConnected) {
+    logs.push('[WARN] USB-MSE: No Mouse cable connected');
+  }
 
-  if (!build.monitor) {
+  if (!build.monitor || !displaySignal) {
     return {
       canPowerOn: true,
       postPassed: true,
       beepCode: 'ok',
       ledFault: 'NONE',
-      headline: 'Tower POST passed, but no Monitor is connected to DisplayPort.',
+      headline: !build.monitor
+        ? 'Tower POST passed, but no Monitor is installed on desk.'
+        : 'Tower running — DisplayPort cable is unplugged (Monitor: NO SIGNAL).',
       logs: [...logs, '[WARN] DisplayPort output disconnected.'],
-      hasMonitor: false,
+      hasMonitor: Boolean(build.monitor),
+      displaySignal: false,
+      driveConnected,
+      keyboardConnected,
+      mouseConnected,
       availableOses,
       firstBootDevice: bios.bootOrder[0],
     };
@@ -735,6 +862,10 @@ export function evaluatePost(
     headline: 'POST Passed — System Ready',
     logs,
     hasMonitor: true,
+    displaySignal: true,
+    driveConnected,
+    keyboardConnected,
+    mouseConnected,
     availableOses,
     firstBootDevice: bios.bootOrder[0],
   };
@@ -765,12 +896,14 @@ export function createJobSetup(contract: ClientContract): {
     keyboard: byId('kb-tkl-brown'),
     mouse: byId('mouse-ultralight'),
     headset: byId('hs-studio'),
+    router: contract.scenario === 'repair-network' ? undefined : byId('router-pro'),
   };
 
   if (
     contract.scenario === 'fix-drivers' ||
     contract.scenario === 'remove-malware' ||
-    contract.scenario === 'dual-boot'
+    contract.scenario === 'dual-boot' ||
+    contract.scenario === 'repair-network'
   ) {
     baseBuild.motherboard = byId('mobo-z790');
     baseBuild.psu = byId('psu-850');
@@ -832,6 +965,142 @@ export function createJobSetup(contract: ClientContract): {
   return { build: baseBuild, bios, software };
 }
 
+export function evaluateInternetStatus(
+  build: InstalledBuild,
+  cables: CableConnections,
+  ispPlan: IspPlanId,
+  wifiEnabled: boolean,
+  software?: SystemSoftwareState,
+): InternetStatus {
+  const mobo =
+    build.motherboard?.slot === 'motherboard'
+      ? (build.motherboard as MotherboardPart)
+      : undefined;
+  const router =
+    build.router?.slot === 'router'
+      ? (build.router as RouterPart)
+      : undefined;
+  const planSpec = ISP_PLANS[ispPlan] ?? ISP_PLANS.none;
+  const lanConnected = Boolean(mobo && router && cables['lan-ethernet']);
+  const moboWifiSupported = Boolean(mobo?.wifiSupported);
+  const wifiActive = Boolean(
+    mobo && router && router.hasWifi && moboWifiSupported && wifiEnabled,
+  );
+  const networkDriverOk = software ? software.drivers.network : true;
+
+  if (!router) {
+    return {
+      connected: false,
+      via: 'none',
+      speedMbps: 0,
+      routerInstalled: false,
+      routerSpeedMbps: 0,
+      ispPlan,
+      ispSpeedMbps: planSpec.speedMbps,
+      lanConnected: false,
+      moboWifiSupported,
+      wifiEnabled,
+      reason: 'No Network Router installed on the desk.',
+    };
+  }
+
+  if (!mobo) {
+    return {
+      connected: false,
+      via: 'none',
+      speedMbps: 0,
+      routerInstalled: true,
+      routerSpeedMbps: router.speedMbps,
+      ispPlan,
+      ispSpeedMbps: planSpec.speedMbps,
+      lanConnected: false,
+      moboWifiSupported: false,
+      wifiEnabled,
+      reason: 'No motherboard installed.',
+    };
+  }
+
+  if (ispPlan === 'none') {
+    return {
+      connected: false,
+      via: 'none',
+      speedMbps: 0,
+      routerInstalled: true,
+      routerSpeedMbps: router.speedMbps,
+      ispPlan,
+      ispSpeedMbps: 0,
+      lanConnected,
+      moboWifiSupported,
+      wifiEnabled,
+      reason: 'No active ISP plan — select Slow, Fast, or Fiber in Network Settings.',
+    };
+  }
+
+  if (!networkDriverOk) {
+    return {
+      connected: false,
+      via: 'none',
+      speedMbps: 0,
+      routerInstalled: true,
+      routerSpeedMbps: router.speedMbps,
+      ispPlan,
+      ispSpeedMbps: planSpec.speedMbps,
+      lanConnected,
+      moboWifiSupported,
+      wifiEnabled,
+      reason: 'Network adapter driver missing — install it in Driver Installer.',
+    };
+  }
+
+  if (lanConnected) {
+    return {
+      connected: true,
+      via: 'lan',
+      speedMbps: Math.min(planSpec.speedMbps, router.speedMbps),
+      routerInstalled: true,
+      routerSpeedMbps: router.speedMbps,
+      ispPlan,
+      ispSpeedMbps: planSpec.speedMbps,
+      lanConnected: true,
+      moboWifiSupported,
+      wifiEnabled,
+      reason: 'Connected via Cat6 Ethernet LAN',
+    };
+  }
+
+  if (wifiActive) {
+    return {
+      connected: true,
+      via: 'wifi',
+      speedMbps: Math.min(planSpec.speedMbps, router.speedMbps),
+      routerInstalled: true,
+      routerSpeedMbps: router.speedMbps,
+      ispPlan,
+      ispSpeedMbps: planSpec.speedMbps,
+      lanConnected: false,
+      moboWifiSupported,
+      wifiEnabled,
+      reason: 'Connected via Motherboard Onboard Wi-Fi',
+    };
+  }
+
+  return {
+    connected: false,
+    via: 'none',
+    speedMbps: 0,
+    routerInstalled: true,
+    routerSpeedMbps: router.speedMbps,
+    ispPlan,
+    ispSpeedMbps: planSpec.speedMbps,
+    lanConnected: false,
+    moboWifiSupported,
+    wifiEnabled,
+    reason: moboWifiSupported
+      ? 'Connect the Cat6 LAN cable or enable Wi-Fi in Network Settings.'
+      : 'Motherboard lacks built-in Wi-Fi — plug the Cat6 LAN cable into the router.',
+  };
+}
+
 export function evaluateJobChecklist(
   contract: ClientContract,
   build: InstalledBuild,
@@ -839,6 +1108,7 @@ export function evaluateJobChecklist(
   software: SystemSoftwareState,
   metrics: BuildMetrics,
   bootStage: BootStage,
+  internetStatus?: InternetStatus,
 ): { passed: boolean; checks: JobCheckItem[] } {
   if (contract.scenario === 'hardware-build') {
     const ramGb = (build.ram as RamPart | undefined)?.capacityGb ?? 0;
@@ -956,9 +1226,119 @@ export function evaluateJobChecklist(
     });
   }
 
+  if (contract.requiresInternet || contract.scenario === 'repair-network') {
+    const routerOk = Boolean(build.router);
+    const linkOk = Boolean(
+      internetStatus &&
+        (internetStatus.lanConnected ||
+          (internetStatus.moboWifiSupported && internetStatus.wifiEnabled)),
+    );
+    const planOk = Boolean(internetStatus && internetStatus.ispPlan !== 'none');
+    const onlineAndBooted = Boolean(
+      internetStatus?.connected &&
+        (bootStage === 'pane-os' || bootStage === 'tux-lab'),
+    );
+    checks.push(
+      {
+        label: 'Network Router Installed',
+        pass: routerOk,
+        actual: routerOk ? `${build.router?.name}` : 'No Router',
+      },
+      {
+        label: 'LAN Cable or Board Wi-Fi Linked',
+        pass: linkOk,
+        actual: internetStatus?.lanConnected
+          ? 'Cat6 LAN'
+          : internetStatus?.moboWifiSupported && internetStatus?.wifiEnabled
+          ? 'Board Wi-Fi'
+          : 'Unlinked',
+      },
+      {
+        label: 'Active ISP Broadband Plan',
+        pass: planOk,
+        actual: internetStatus ? ISP_PLANS[internetStatus.ispPlan].label : 'None',
+      },
+      {
+        label: 'PC Online & Booted into OS',
+        pass: onlineAndBooted,
+        actual: onlineAndBooted ? `${internetStatus?.speedMbps ?? 0} Mbps` : 'Offline',
+      },
+    );
+  }
+
   return {
     passed: checks.every((c) => c.pass),
     checks,
   };
 }
+
+export interface GamePerformanceProfile {
+  targetFps: number;
+  stutterSeverity: number; // 0 = butter smooth, 1 = heavy frame hitches
+  gamingLoad: number; // 0.35 - 0.92 GPU/CPU utilization load
+  tempBoostC: number;
+  powerDrawW: number;
+  verdictLabel: string;
+}
+
+export function evaluateGamePerformance(
+  build: InstalledBuild,
+  metrics: BuildMetrics,
+  software: SystemSoftwareState,
+  quality: GraphicsQualityPreset,
+): GamePerformanceProfile {
+  const cpu = build.cpu?.slot === 'cpu' ? (build.cpu as CpuPart) : undefined;
+  const gpu = build.gpu?.slot === 'gpu' ? (build.gpu as GpuPart) : undefined;
+  const ram = build.ram?.slot === 'ram' ? (build.ram as RamPart) : undefined;
+
+  const baseFps = metrics.estimatedFps || 35;
+  const cpuFactor = cpu ? Math.min(1.25, 0.72 + cpu.cores * 0.03) : 0.45;
+  const ramFactor = !ram ? 0.55 : ram.capacityGb >= 32 ? 1.06 : ram.capacityGb >= 16 ? 0.92 : 0.72;
+  const gpuDriverMul = software.drivers.gpu ? 1.0 : 0.34;
+  const chipsetMul = software.drivers.chipset ? 1.0 : 0.84;
+
+  const qualityMul = quality === 'low' ? 1.42 : quality === 'medium' ? 1.0 : 0.62;
+  const qualityLoad = quality === 'low' ? 0.42 : quality === 'medium' ? 0.66 : 0.9;
+
+  const rawFps = Math.round(
+    baseFps * cpuFactor * ramFactor * gpuDriverMul * chipsetMul * qualityMul,
+  );
+  const targetFps = Math.max(10, Math.min(240, rawFps));
+
+  let stutter = 0;
+  if (!software.drivers.gpu) stutter += 0.58;
+  if (!software.drivers.chipset) stutter += 0.16;
+  if (!ram || ram.capacityGb <= 16) stutter += quality === 'high' ? 0.25 : 0.08;
+  if (gpu && gpu.vramGb <= 8 && quality === 'high') stutter += 0.28;
+  if (targetFps < 30) stutter += 0.35;
+  if (software.malware.length > 0) stutter += Math.min(0.35, software.malware.length * 0.15);
+
+  const stutterSeverity = Math.min(1, Number(stutter.toFixed(2)));
+  const gamingLoad = Math.min(0.95, qualityLoad + (software.malware.length > 0 ? 0.12 : 0));
+  const tempBoostC = Math.round(14 + gamingLoad * 24);
+  const powerDrawW = Math.round(
+    85 + Math.max(0, metrics.estimatedDrawW - 85) * gamingLoad,
+  );
+
+  let verdictLabel = 'Smooth';
+  if (!software.drivers.gpu) {
+    verdictLabel = 'No GPU Driver (Stuttering)';
+  } else if (stutterSeverity >= 0.45 || targetFps < 30) {
+    verdictLabel = 'Heavy Stutter — Lower Settings';
+  } else if (targetFps < 55) {
+    verdictLabel = 'Playable';
+  } else if (targetFps >= 120) {
+    verdictLabel = 'Ultra Smooth';
+  }
+
+  return {
+    targetFps,
+    stutterSeverity,
+    gamingLoad,
+    tempBoostC,
+    powerDrawW,
+    verdictLabel,
+  };
+}
+
 

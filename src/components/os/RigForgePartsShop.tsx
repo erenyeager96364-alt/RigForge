@@ -7,6 +7,10 @@ interface RigForgePartsShopProps {
   build: InstalledBuild;
   onInstallPart: (part: AnyHardwarePart) => void;
   onInstallParts?: (parts: AnyHardwarePart[]) => void;
+  onOrderDelivery?: (parts: AnyHardwarePart[]) => void;
+  sandboxFree?: boolean;
+  looseParts?: { itemId: string; part: AnyHardwarePart }[];
+  onSellLoosePart?: (itemId: string) => void;
   compact?: boolean;
 }
 
@@ -72,6 +76,10 @@ export function RigForgePartsShop({
   build,
   onInstallPart,
   onInstallParts,
+  onOrderDelivery,
+  sandboxFree = false,
+  looseParts = [],
+  onSellLoosePart,
   compact = false,
 }: RigForgePartsShopProps) {
   const [view, setView] = useState<'shop' | 'product' | 'cart'>('shop');
@@ -146,27 +154,36 @@ export function RigForgePartsShop({
 
   const handleCheckout = () => {
     if (cartItems.length === 0) return;
+    const orderedParts: AnyHardwarePart[] = [];
+    for (const item of cartItems) {
+      for (let q = 0; q < item.qty; q++) {
+        orderedParts.push(item.part);
+      }
+    }
+
+    if (onOrderDelivery) {
+      onOrderDelivery(orderedParts);
+      setCart({});
+      setOrderedNotice(
+        `Dispatched ${orderedParts.length} delivery box${
+          orderedParts.length > 1 ? 'es' : ''
+        } to your workshop door! Switch to Free Roam to pick up & unbox.`,
+      );
+      return;
+    }
+
     let equippedNames: string[] = [];
-    // Install ordered parts cleanly onto the 3D workbench (motherboard/cpu before dependent parts)
-    const orderedParts = [...cartItems]
-      .map((c) => c.part)
-      .sort((a, b) => {
-        const order = (s: string) =>
-          s === 'motherboard'
-            ? 0
-            : s === 'psu'
-            ? 1
-            : s === 'cpu'
-            ? 2
-            : 3;
-        return order(a.slot) - order(b.slot);
-      });
+    const sortedForInstall = [...orderedParts].sort((a, b) => {
+      const order = (s: string) =>
+        s === 'motherboard' ? 0 : s === 'psu' ? 1 : s === 'cpu' ? 2 : 3;
+      return order(a.slot) - order(b.slot);
+    });
 
     if (onInstallParts) {
-      onInstallParts(orderedParts);
-      equippedNames = orderedParts.map((p) => `${p.brand} ${p.name}`);
+      onInstallParts(sortedForInstall);
+      equippedNames = sortedForInstall.map((p) => `${p.brand} ${p.name}`);
     } else {
-      for (const part of orderedParts) {
+      for (const part of sortedForInstall) {
         onInstallPart(part);
         equippedNames.push(`${part.brand} ${part.name}`);
       }
@@ -197,7 +214,7 @@ export function RigForgePartsShop({
             setQuery('');
           }}
           className={`border-0 bg-transparent p-0 cursor-pointer font-bold italic text-white shrink-0 ${
-            compact ? 'text-lg h-8' : 'text-[26px] h-11'
+            compact ? 'text-lg min-h-[42px]' : 'text-[26px] h-11'
           }`}
         >
           Rig<span className="text-[#ff9f1c]">Forge</span>
@@ -205,7 +222,7 @@ export function RigForgePartsShop({
 
         <div
           className={`flex-1 min-w-0 flex rounded-full overflow-hidden bg-white ${
-            compact ? 'h-8' : 'h-11'
+            compact ? 'h-10' : 'h-11'
           }`}
         >
           <input
@@ -226,12 +243,12 @@ export function RigForgePartsShop({
             onClick={() => setView('shop')}
             aria-label="Search"
             className={`border-0 bg-[#ff9f1c] hover:bg-[#f5930e] text-[#14181f] flex items-center justify-center cursor-pointer shrink-0 ${
-              compact ? 'w-10' : 'w-16'
+              compact ? 'w-11' : 'w-16'
             }`}
           >
             <svg
-              width={compact ? 16 : 20}
-              height={compact ? 16 : 20}
+              width={compact ? 18 : 20}
+              height={compact ? 18 : 20}
               viewBox="0 0 24 24"
               fill="none"
               stroke="currentColor"
@@ -248,7 +265,7 @@ export function RigForgePartsShop({
           type="button"
           onClick={() => setView('cart')}
           className={`flex items-center gap-2 border border-[#5a6785] hover:border-white/60 rounded-full bg-transparent text-white font-bold cursor-pointer shrink-0 whitespace-nowrap ${
-            compact ? 'h-8 px-3 text-xs' : 'h-11 px-4 text-sm'
+            compact ? 'min-h-[42px] px-3.5 text-xs' : 'h-11 px-4 text-sm'
           }`}
         >
           <span>Cart</span>
@@ -324,7 +341,7 @@ export function RigForgePartsShop({
                     className={`border-b-[3px] border-[#14213d] py-3 grid gap-3 ${
                       compact
                         ? 'grid-cols-2'
-                        : 'grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-5 py-4'
+                        : 'grid-cols-2 @md:grid-cols-3 @lg:grid-cols-4 gap-5 py-4'
                     }`}
                   >
                     {rowItems.map((part) => {
@@ -337,7 +354,7 @@ export function RigForgePartsShop({
                         <article
                           key={part.id}
                           className={`border-[2.5px] border-[#14213d] rounded-2xl bg-white flex flex-col gap-2 ${
-                            compact ? 'p-2.5 h-[228px]' : 'p-3.5 h-[310px]'
+                            compact ? 'p-2.5 h-[244px]' : 'p-3.5 h-[310px]'
                           }`}
                         >
                           <button
@@ -368,7 +385,7 @@ export function RigForgePartsShop({
                             )}
                             <span
                               className={`font-bold text-center leading-tight line-clamp-2 ${
-                                compact ? 'text-[11px]' : 'text-sm'
+                                compact ? 'text-xs' : 'text-sm'
                               }`}
                             >
                               {part.brand} {part.name}
@@ -378,10 +395,10 @@ export function RigForgePartsShop({
                           <div className="flex items-center justify-between gap-1.5 shrink-0">
                             <span
                               className={`font-bold text-[#14181f] ${
-                                compact ? 'text-sm' : 'text-lg'
+                                compact ? 'text-base' : 'text-lg'
                               }`}
                             >
-                              ${part.price.toLocaleString()}
+                              {sandboxFree ? '$0' : `$${part.price.toLocaleString()}`}
                             </span>
 
                             <div className="flex items-center gap-1">
@@ -390,8 +407,8 @@ export function RigForgePartsShop({
                                 onClick={() => changeQty(part.id, 1)}
                                 className={`rounded-full bg-[#ff9f1c] hover:bg-[#f5930e] text-[#14181f] font-bold cursor-pointer whitespace-nowrap ${
                                   compact
-                                    ? 'h-7 px-2.5 text-[10px]'
-                                    : 'h-9 px-3.5 text-xs'
+                                    ? 'min-h-[40px] px-3 text-xs'
+                                    : 'h-10 px-4 text-xs'
                                 }`}
                               >
                                 {qty > 0 ? `Added (${qty})` : 'Add to cart'}
@@ -408,7 +425,7 @@ export function RigForgePartsShop({
                                       ? 'Install directly onto Rig'
                                       : compat.reason
                                   }
-                                  className="h-9 px-2.5 rounded-full bg-[#14213d] hover:bg-[#233457] disabled:opacity-40 text-white font-bold text-xs cursor-pointer whitespace-nowrap"
+                                  className="h-10 px-3 rounded-full bg-[#14213d] hover:bg-[#233457] disabled:opacity-40 text-white font-bold text-xs cursor-pointer whitespace-nowrap"
                                 >
                                   {isEquipped ? 'Active' : 'Equip'}
                                 </button>
@@ -481,7 +498,9 @@ export function RigForgePartsShop({
                       compact ? 'text-xl' : 'text-3xl'
                     }`}
                   >
-                    ${detailPart.price.toLocaleString()}
+                    {sandboxFree
+                      ? '$0 (Sandbox Free)'
+                      : `$${detailPart.price.toLocaleString()}`}
                   </div>
                   <p className="text-sm text-[#323a46] leading-relaxed m-0">
                     {detailPart.description}
@@ -557,18 +576,18 @@ export function RigForgePartsShop({
                           type="button"
                           onClick={() => changeQty(part.id, -1)}
                           aria-label="Remove one"
-                          className="w-8 h-8 border border-[#8b93a1] rounded-lg bg-white text-[#14181f] font-bold cursor-pointer"
+                          className="w-10 h-10 border border-[#8b93a1] rounded-lg bg-white text-[#14181f] font-bold text-base cursor-pointer"
                         >
                           −
                         </button>
-                        <span className="font-bold text-sm w-5 text-center">
+                        <span className="font-bold text-sm w-6 text-center">
                           {qty}
                         </span>
                         <button
                           type="button"
                           onClick={() => changeQty(part.id, 1)}
                           aria-label="Add one"
-                          className="w-8 h-8 border border-[#8b93a1] rounded-lg bg-white text-[#14181f] font-bold cursor-pointer"
+                          className="w-10 h-10 border border-[#8b93a1] rounded-lg bg-white text-[#14181f] font-bold text-base cursor-pointer"
                         >
                           +
                         </button>
@@ -583,7 +602,11 @@ export function RigForgePartsShop({
 
               <div className="flex items-center justify-between text-lg font-bold pt-1">
                 <span>Total</span>
-                <span>${cartTotal.toLocaleString()}</span>
+                <span>
+                  {sandboxFree
+                    ? '$0 (Sandbox Free)'
+                    : `$${cartTotal.toLocaleString()}`}
+                </span>
               </div>
 
               <div className="flex justify-end">
@@ -591,21 +614,53 @@ export function RigForgePartsShop({
                   type="button"
                   disabled={cartItems.length === 0}
                   onClick={handleCheckout}
-                  className={`h-10 px-8 rounded-full font-bold text-sm cursor-pointer ${
+                  className={`min-h-[44px] px-7 rounded-full font-bold text-sm cursor-pointer ${
                     cartItems.length === 0
                       ? 'bg-[#d5d9e0] text-[#4a5261] cursor-not-allowed'
                       : 'bg-[#ff9f1c] hover:bg-[#f5930e] text-[#14181f]'
                   }`}
                 >
-                  Checkout &amp; Equip
+                  {onOrderDelivery
+                    ? 'Order Delivery Boxes'
+                    : 'Checkout & Equip'}
                 </button>
               </div>
+
+              {looseParts.length > 0 && onSellLoosePart && (
+                <div className="pt-4 border-t-2 border-[#d5d9e0] space-y-2">
+                  <div className="text-xs font-bold uppercase tracking-wide text-[#233457]">
+                    Unboxed / Removed Workshop Parts (Sell Back 75%)
+                  </div>
+                  <div className="space-y-1.5">
+                    {looseParts.map(({ itemId, part }) => {
+                      const val = Math.round(part.price * 0.75);
+                      return (
+                        <div
+                          key={itemId}
+                          className="flex items-center justify-between gap-2 bg-[#f3f4f7] rounded-lg px-3 py-2 text-xs"
+                        >
+                          <span className="font-semibold text-[#14181f] truncate">
+                            {part.brand} {part.name}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => onSellLoosePart(itemId)}
+                            className="min-h-[40px] px-3.5 py-2 rounded-full bg-emerald-600 hover:bg-emerald-500 text-white font-bold cursor-pointer whitespace-nowrap shrink-0"
+                          >
+                            Sell +${val}
+                          </button>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
             </div>
           )}
 
           <p className="mt-6 text-[#4a5261] text-[11px]">
-            RigForge Parts Store · Compatible hardware installs directly onto your
-            3D workbench.
+            RigForge Parts Store · Ordered boxes ship immediately to your workshop
+            door.
           </p>
         </main>
       </div>

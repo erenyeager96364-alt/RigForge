@@ -15,6 +15,8 @@ interface BiosScreenProps {
   metrics: BuildMetrics;
   bios: BiosSettings;
   drives: StorageDrive[];
+  keyboardConnected?: boolean;
+  driveConnected?: boolean;
   onSaveAndExit: (nextBios: BiosSettings) => void;
   onDiscardAndExit: () => void;
   onBootUsb: (nextBios: BiosSettings) => void;
@@ -47,6 +49,8 @@ export function BiosScreen({
   metrics,
   bios,
   drives,
+  keyboardConnected = true,
+  driveConnected = true,
   onSaveAndExit,
   onDiscardAndExit,
   onBootUsb,
@@ -118,6 +122,7 @@ export function BiosScreen({
 
   // Full keyboard navigation in BIOS
   useEffect(() => {
+    if (!keyboardConnected) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'F10') {
         e.preventDefault();
@@ -215,6 +220,7 @@ export function BiosScreen({
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [
+    keyboardConnected,
     tab,
     draft,
     selectedRow,
@@ -241,22 +247,25 @@ export function BiosScreen({
   return (
     <div className="w-full h-full bg-[#091224] text-slate-100 flex flex-col font-mono-tabular select-none overflow-hidden">
       {/* Top UEFI Header */}
-      <div className="bg-[#0e1b34] border-b border-sky-400/25 px-3 py-2 flex items-center justify-between gap-3">
-        <div className="flex items-center gap-2.5">
-          <span className="text-amber-400 font-bold tracking-wider text-sm">
+      <div className="bg-[#0e1b34] border-b border-sky-400/25 px-3 py-2 flex flex-wrap items-center justify-between gap-2 shrink-0">
+        <div className="flex items-center gap-2">
+          <span className="text-amber-400 font-bold tracking-wider text-base">
             RIGFORGE UEFI BIOS
           </span>
-          <span className="text-xs text-slate-400">v2.40 x64</span>
+          <span className="text-xs text-slate-400">v2.40</span>
         </div>
-        <div className="text-xs text-slate-300 flex items-center gap-3">
+        <div className="text-xs text-slate-200 flex items-center gap-2.5">
+          {!keyboardConnected && (
+            <span className="text-amber-300 font-semibold">No USB KB</span>
+          )}
           <span>CPU {metrics.cpuTempIdleC}°C</span>
-          <span>VCore {vcoreLive}V</span>
+          <span>{vcoreLive}V</span>
           <span>{metrics.fanRpm} RPM</span>
         </div>
       </div>
 
       {/* Navigation Tabs */}
-      <div className="bg-[#0c162b] border-b border-white/10 px-3 flex items-center gap-1 overflow-x-auto rig-scroll">
+      <div className="bg-[#0c162b] border-b border-white/10 px-2 flex items-center gap-1 overflow-x-auto rig-scroll shrink-0">
         {TABS.map((t) => (
           <button
             key={t.id}
@@ -265,10 +274,10 @@ export function BiosScreen({
               setTab(t.id);
               setSelectedRow(0);
             }}
-            className={`px-3 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer border-b-2 ${
+            className={`min-h-[42px] px-3 py-1.5 text-xs font-bold transition-colors whitespace-nowrap shrink-0 cursor-pointer border-b-2 ${
               tab === t.id
-                ? 'border-amber-400 text-amber-300 bg-white/5'
-                : 'border-transparent text-slate-400 hover:text-white'
+                ? 'border-amber-400 text-amber-300 bg-white/8'
+                : 'border-transparent text-slate-300 hover:text-white'
             }`}
           >
             {t.label}
@@ -277,22 +286,22 @@ export function BiosScreen({
       </div>
 
       {statusBanner && (
-        <div className="bg-emerald-500/15 border-b border-emerald-400/30 px-3 py-1 text-xs text-emerald-300">
+        <div className="bg-emerald-500/15 border-b border-emerald-400/30 px-3 py-1.5 text-xs text-emerald-300 shrink-0">
           {statusBanner}
         </div>
       )}
 
       {/* Main Content Area */}
-      <div className="flex-1 overflow-y-auto rig-scroll p-3 grid grid-cols-1 sm:grid-cols-3 gap-3">
-        <div className="sm:col-span-2 bg-[#0b152a] border border-sky-400/20 rounded-md p-3 space-y-2.5">
+      <div className="flex-1 overflow-y-auto rig-scroll p-3 grid grid-cols-1 @md:grid-cols-3 gap-3">
+        <div className="@md:col-span-2 bg-[#0b152a] border border-sky-400/20 rounded-lg p-3 space-y-3">
           {tab === 'main' && (
-            <div className="space-y-3 text-xs">
-              <div className="text-amber-300 font-semibold border-b border-white/10 pb-1.5">
+            <div className="space-y-3 text-sm">
+              <div className="text-amber-300 font-bold border-b border-white/10 pb-1.5">
                 System Inventory
               </div>
-              <div className="grid grid-cols-2 gap-y-2 gap-x-4">
+              <div className="grid grid-cols-2 gap-y-2.5 gap-x-3 text-xs">
                 <span className="text-slate-400">BIOS Vendor</span>
-                <span className="text-white">RigForge Firmware Corp. v2.40</span>
+                <span className="text-white">RigForge Firmware v2.40</span>
                 <span className="text-slate-400">Motherboard</span>
                 <span className="text-white">
                   {build.motherboard
@@ -320,7 +329,9 @@ export function BiosScreen({
                 <span className="text-slate-400">Primary NVMe0</span>
                 <span className="text-white">
                   {build.ssd
-                    ? `${build.ssd.brand} ${build.ssd.name} (${nvmeDrive?.partitions.length ?? 0} partitions)`
+                    ? driveConnected
+                      ? `${build.ssd.brand} ${build.ssd.name} (${nvmeDrive?.partitions.length ?? 0} partitions)`
+                      : 'Drive Cable Unplugged — Not Detected'
                     : 'Empty M.2 Slot'}
                 </span>
                 <span className="text-slate-400">USB0 Boot Device</span>
@@ -332,15 +343,15 @@ export function BiosScreen({
           )}
 
           {tab === 'tweaker' && (
-            <div className="space-y-3 text-xs">
-              <div className="flex items-center justify-between border-b border-white/10 pb-1.5">
-                <span className="text-amber-300 font-semibold">
-                  Frequency, Voltage &amp; Memory Overclocking
+            <div className="space-y-3 text-sm">
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/10 pb-1.5">
+                <span className="text-amber-300 font-bold">
+                  OC &amp; Memory Tuning
                 </span>
                 <span
-                  className={
-                    ocUnsafe ? 'text-rose-400 font-semibold' : 'text-emerald-400'
-                  }
+                  className={`text-xs font-semibold ${
+                    ocUnsafe ? 'text-rose-400' : 'text-emerald-400'
+                  }`}
                 >
                   {ocUnsafe ? 'UNSAFE OC — CRASH RISK' : 'Stability Nominal'}
                 </span>
@@ -349,7 +360,7 @@ export function BiosScreen({
               {/* Row 0: CPU Multiplier Offset */}
               <div
                 onClick={() => setSelectedRow(0)}
-                className={`flex items-center justify-between p-2.5 rounded border cursor-pointer ${
+                className={`flex flex-wrap items-center justify-between gap-2 p-2.5 rounded-lg border cursor-pointer ${
                   selectedRow === 0
                     ? 'bg-sky-500/15 border-amber-400'
                     : 'bg-[#091122] border-white/10'
@@ -359,7 +370,7 @@ export function BiosScreen({
                   <div className="text-white font-semibold">
                     CPU Ratio Offset
                   </div>
-                  <div className="text-slate-400 text-[11px]">
+                  <div className="text-slate-400 text-xs">
                     Target Boost: {ocClockPreview} GHz
                   </div>
                 </div>
@@ -377,11 +388,11 @@ export function BiosScreen({
                         ),
                       }));
                     }}
-                    className="px-2.5 py-1 bg-slate-800 hover:bg-slate-700 border border-white/15 rounded text-white cursor-pointer"
+                    className="min-h-[44px] min-w-[56px] px-3 py-1.5 bg-slate-800 hover:bg-slate-700 border border-white/15 rounded-lg text-white font-bold cursor-pointer"
                   >
                     -0.1
                   </button>
-                  <span className="w-18 text-center text-amber-300 font-semibold">
+                  <span className="w-20 text-center text-amber-300 font-bold text-xs">
                     {draft.cpuMultiplierOffset >= 0 ? '+' : ''}
                     {(draft.cpuMultiplierOffset * 100).toFixed(0)} MHz
                   </span>
@@ -398,7 +409,7 @@ export function BiosScreen({
                         ),
                       }));
                     }}
-                    className="px-2.5 py-1 bg-slate-800 hover:bg-slate-700 border border-white/15 rounded text-white cursor-pointer"
+                    className="min-h-[44px] min-w-[56px] px-3 py-1.5 bg-slate-800 hover:bg-slate-700 border border-white/15 rounded-lg text-white font-bold cursor-pointer"
                   >
                     +0.1
                   </button>
@@ -408,7 +419,7 @@ export function BiosScreen({
               {/* Row 1: VCore Voltage Offset */}
               <div
                 onClick={() => setSelectedRow(1)}
-                className={`flex items-center justify-between p-2.5 rounded border cursor-pointer ${
+                className={`flex flex-wrap items-center justify-between gap-2 p-2.5 rounded-lg border cursor-pointer ${
                   selectedRow === 1
                     ? 'bg-sky-500/15 border-amber-400'
                     : 'bg-[#091122] border-white/10'
@@ -418,8 +429,8 @@ export function BiosScreen({
                   <div className="text-white font-semibold">
                     CPU VCore Offset
                   </div>
-                  <div className="text-slate-400 text-[11px]">
-                    Supports higher clocks; raises heat &amp; wattage
+                  <div className="text-slate-400 text-xs">
+                    Supports higher clocks; adds heat
                   </div>
                 </div>
                 <div className="flex items-center gap-2">
@@ -436,11 +447,11 @@ export function BiosScreen({
                         ),
                       }));
                     }}
-                    className="px-2.5 py-1 bg-slate-800 hover:bg-slate-700 border border-white/15 rounded text-white cursor-pointer"
+                    className="min-h-[44px] min-w-[62px] px-3 py-1.5 bg-slate-800 hover:bg-slate-700 border border-white/15 rounded-lg text-white font-bold text-xs cursor-pointer"
                   >
                     -10mV
                   </button>
-                  <span className="w-18 text-center text-amber-300 font-semibold">
+                  <span className="w-20 text-center text-amber-300 font-bold text-xs">
                     {draft.cpuVoltageOffsetMv >= 0 ? '+' : ''}
                     {draft.cpuVoltageOffsetMv} mV
                   </span>
@@ -457,7 +468,7 @@ export function BiosScreen({
                         ),
                       }));
                     }}
-                    className="px-2.5 py-1 bg-slate-800 hover:bg-slate-700 border border-white/15 rounded text-white cursor-pointer"
+                    className="min-h-[44px] min-w-[62px] px-3 py-1.5 bg-slate-800 hover:bg-slate-700 border border-white/15 rounded-lg text-white font-bold text-xs cursor-pointer"
                   >
                     +10mV
                   </button>
@@ -467,7 +478,7 @@ export function BiosScreen({
               {/* Row 2: RAM Profile */}
               <div
                 onClick={() => setSelectedRow(2)}
-                className={`p-2.5 rounded border space-y-2 cursor-pointer ${
+                className={`p-2.5 rounded-lg border space-y-2 cursor-pointer ${
                   selectedRow === 2
                     ? 'bg-sky-500/15 border-amber-400'
                     : 'bg-[#091122] border-white/10'
@@ -476,7 +487,7 @@ export function BiosScreen({
                 <div className="text-white font-semibold">
                   DDR5 Memory Profile
                 </div>
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-1.5">
+                <div className="grid grid-cols-1 @sm:grid-cols-3 gap-2">
                   {RAM_PROFILES.map((prof) => (
                     <button
                       key={prof.id}
@@ -486,10 +497,10 @@ export function BiosScreen({
                         setSelectedRow(2);
                         setDraft((p) => ({ ...p, ramProfile: prof.id }));
                       }}
-                      className={`px-2.5 py-1.5 rounded border text-[11px] text-left transition-colors cursor-pointer ${
+                      className={`min-h-[44px] px-3 py-2 rounded-lg border text-xs text-left transition-colors cursor-pointer ${
                         draft.ramProfile === prof.id
-                          ? 'bg-amber-500 text-slate-950 border-amber-400 font-semibold'
-                          : 'bg-slate-900 text-slate-300 border-white/10 hover:text-white'
+                          ? 'bg-amber-500 text-slate-950 border-amber-400 font-bold'
+                          : 'bg-slate-900 text-slate-200 border-white/10 hover:text-white'
                       }`}
                     >
                       {prof.label}
@@ -501,8 +512,8 @@ export function BiosScreen({
           )}
 
           {tab === 'boot' && (
-            <div className="space-y-3 text-xs">
-              <div className="text-amber-300 font-semibold border-b border-white/10 pb-1.5">
+            <div className="space-y-3 text-sm">
+              <div className="text-amber-300 font-bold border-b border-white/10 pb-1.5">
                 Boot Priority &amp; Security
               </div>
 
@@ -511,24 +522,24 @@ export function BiosScreen({
                   <div
                     key={dev}
                     onClick={() => setSelectedRow(idx)}
-                    className={`flex items-center justify-between gap-2 p-2.5 rounded border ${
+                    className={`flex items-center justify-between gap-2 p-2.5 rounded-lg border ${
                       selectedRow === idx
                         ? 'bg-sky-500/15 border-amber-400'
                         : 'bg-[#091122] border-white/10'
                     }`}
                   >
-                    <div>
-                      <span className="text-amber-400 font-semibold mr-2">
-                        Option #{idx + 1}
+                    <div className="text-xs">
+                      <span className="text-amber-400 font-bold mr-2">
+                        #{idx + 1}
                       </span>
-                      <span className="text-white">{BOOT_LABELS[dev]}</span>
+                      <span className="text-white font-semibold">{BOOT_LABELS[dev]}</span>
                     </div>
-                    <div className="flex items-center gap-1.5">
+                    <div className="flex items-center gap-1.5 shrink-0">
                       <button
                         type="button"
                         disabled={idx === 0}
                         onClick={() => moveBootItem(idx, -1)}
-                        className="px-2 py-1 bg-slate-800 hover:bg-slate-700 disabled:opacity-35 border border-white/15 rounded text-[11px] cursor-pointer"
+                        className="min-h-[40px] px-3 py-1 bg-slate-800 hover:bg-slate-700 disabled:opacity-35 border border-white/15 rounded-md text-xs font-semibold cursor-pointer"
                       >
                         Up
                       </button>
@@ -536,7 +547,7 @@ export function BiosScreen({
                         type="button"
                         disabled={idx === draft.bootOrder.length - 1}
                         onClick={() => moveBootItem(idx, 1)}
-                        className="px-2 py-1 bg-slate-800 hover:bg-slate-700 disabled:opacity-35 border border-white/15 rounded text-[11px] cursor-pointer"
+                        className="min-h-[40px] px-3 py-1 bg-slate-800 hover:bg-slate-700 disabled:opacity-35 border border-white/15 rounded-md text-xs font-semibold cursor-pointer"
                       >
                         Down
                       </button>
@@ -545,14 +556,14 @@ export function BiosScreen({
                 ))}
               </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-1">
+              <div className="grid grid-cols-1 @sm:grid-cols-2 gap-2 pt-1">
                 <button
                   type="button"
                   onClick={() => {
                     setSelectedRow(3);
                     setDraft((p) => ({ ...p, secureBoot: !p.secureBoot }));
                   }}
-                  className={`flex items-center justify-between p-2.5 rounded border cursor-pointer ${
+                  className={`min-h-[44px] flex items-center justify-between p-3 rounded-lg border text-xs font-semibold cursor-pointer ${
                     selectedRow === 3
                       ? 'bg-sky-500/15 border-amber-400'
                       : 'border-white/10 bg-[#091122] hover:border-amber-400/50'
@@ -574,7 +585,7 @@ export function BiosScreen({
                     setSelectedRow(4);
                     setDraft((p) => ({ ...p, fastBoot: !p.fastBoot }));
                   }}
-                  className={`flex items-center justify-between p-2.5 rounded border cursor-pointer ${
+                  className={`min-h-[44px] flex items-center justify-between p-3 rounded-lg border text-xs font-semibold cursor-pointer ${
                     selectedRow === 4
                       ? 'bg-sky-500/15 border-amber-400'
                       : 'border-white/10 bg-[#091122] hover:border-amber-400/50'
@@ -595,7 +606,7 @@ export function BiosScreen({
                 <button
                   type="button"
                   onClick={() => onBootUsb(draft)}
-                  className="px-4 py-2 bg-sky-500 hover:bg-sky-400 text-slate-950 font-semibold rounded cursor-pointer"
+                  className="min-h-[46px] w-full px-4 py-2 bg-sky-500 hover:bg-sky-400 text-slate-950 font-bold text-sm rounded-lg cursor-pointer"
                 >
                   Save &amp; Boot RigForge Live USB Installer
                 </button>
@@ -604,53 +615,53 @@ export function BiosScreen({
           )}
 
           {tab === 'monitor' && (
-            <div className="space-y-3 text-xs">
-              <div className="text-amber-300 font-semibold border-b border-white/10 pb-1.5">
-                Sensors &amp; Smart Fan Curve Control
+            <div className="space-y-3 text-sm">
+              <div className="text-amber-300 font-bold border-b border-white/10 pb-1.5">
+                Sensors &amp; Fan Curves
               </div>
 
-              <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
-                <div className="p-2 bg-[#091122] border border-white/10 rounded">
+              <div className="grid grid-cols-2 @sm:grid-cols-3 gap-2 text-xs">
+                <div className="p-2.5 bg-[#091122] border border-white/10 rounded-lg">
                   <div className="text-slate-400">CPU Temp</div>
-                  <div className="text-sm text-amber-300 font-semibold">
+                  <div className="text-base text-amber-300 font-bold">
                     {metrics.cpuTempIdleC}°C
                   </div>
                 </div>
-                <div className="p-2 bg-[#091122] border border-white/10 rounded">
+                <div className="p-2.5 bg-[#091122] border border-white/10 rounded-lg">
                   <div className="text-slate-400">GPU Temp</div>
-                  <div className="text-sm text-sky-300 font-semibold">
+                  <div className="text-base text-sky-300 font-bold">
                     {metrics.gpuTempIdleC}°C
                   </div>
                 </div>
-                <div className="p-2 bg-[#091122] border border-white/10 rounded">
+                <div className="p-2.5 bg-[#091122] border border-white/10 rounded-lg">
                   <div className="text-slate-400">CPU VCore</div>
-                  <div className="text-sm text-white font-semibold">
+                  <div className="text-base text-white font-bold">
                     {vcoreLive} V
                   </div>
                 </div>
-                <div className="p-2 bg-[#091122] border border-white/10 rounded">
+                <div className="p-2.5 bg-[#091122] border border-white/10 rounded-lg">
                   <div className="text-slate-400">+12V Rail</div>
-                  <div className="text-sm text-emerald-300 font-semibold">
+                  <div className="text-base text-emerald-300 font-bold">
                     12.048 V
                   </div>
                 </div>
-                <div className="p-2 bg-[#091122] border border-white/10 rounded">
+                <div className="p-2.5 bg-[#091122] border border-white/10 rounded-lg">
                   <div className="text-slate-400">+5V / +3.3V</div>
-                  <div className="text-sm text-emerald-300 font-semibold">
+                  <div className="text-base text-emerald-300 font-bold">
                     5.02V / 3.31V
                   </div>
                 </div>
-                <div className="p-2 bg-[#091122] border border-white/10 rounded">
+                <div className="p-2.5 bg-[#091122] border border-white/10 rounded-lg">
                   <div className="text-slate-400">System Fans</div>
-                  <div className="text-sm text-white font-semibold">
+                  <div className="text-base text-white font-bold">
                     {metrics.fanRpm} RPM
                   </div>
                 </div>
               </div>
 
-              <div className="space-y-2 pt-1">
+              <div className="space-y-2.5 pt-1">
                 <div className="flex flex-wrap items-center justify-between gap-2">
-                  <span className="text-slate-300 font-semibold">
+                  <span className="text-slate-200 font-semibold text-xs">
                     Shared Fan Curve Profile
                   </span>
                   <div className="flex items-center gap-1.5">
@@ -660,10 +671,10 @@ export function BiosScreen({
                           key={m}
                           type="button"
                           onClick={() => setFanPreset(m)}
-                          className={`px-2.5 py-1 rounded border capitalize cursor-pointer ${
+                          className={`min-h-[40px] px-3 py-1.5 rounded-lg border text-xs capitalize cursor-pointer ${
                             draft.fanCurveMode === m
-                              ? 'bg-amber-500 text-slate-950 border-amber-400 font-semibold'
-                              : 'bg-slate-900 text-slate-300 border-white/10'
+                              ? 'bg-amber-500 text-slate-950 border-amber-400 font-bold'
+                              : 'bg-slate-900 text-slate-200 border-white/10'
                           }`}
                         >
                           {m}
@@ -673,15 +684,15 @@ export function BiosScreen({
                   </div>
                 </div>
 
-                <div className="grid grid-cols-4 gap-2 pt-1">
+                <div className="grid grid-cols-2 @sm:grid-cols-4 gap-2 pt-1">
                   {[40, 55, 70, 85].map((temp, idx) => (
                     <div
                       key={temp}
-                      className="p-2 bg-[#091122] border border-white/10 rounded space-y-1.5"
+                      className="p-2.5 bg-[#091122] border border-white/10 rounded-lg space-y-2"
                     >
-                      <div className="flex justify-between text-[11px]">
+                      <div className="flex justify-between text-xs">
                         <span className="text-slate-400">{temp}°C</span>
-                        <span className="text-amber-300">
+                        <span className="text-amber-300 font-bold">
                           {draft.fanCurvePoints[idx]}%
                         </span>
                       </div>
@@ -693,7 +704,7 @@ export function BiosScreen({
                         onChange={(e) =>
                           adjustFanPoint(idx, parseInt(e.target.value, 10))
                         }
-                        className="w-full accent-amber-500 cursor-pointer"
+                        className="w-full h-5 accent-amber-500 cursor-pointer"
                       />
                     </div>
                   ))}
@@ -703,14 +714,14 @@ export function BiosScreen({
           )}
 
           {tab === 'exit' && (
-            <div className="space-y-2.5 text-xs">
-              <div className="text-amber-300 font-semibold border-b border-white/10 pb-1.5">
+            <div className="space-y-3 text-sm">
+              <div className="text-amber-300 font-bold border-b border-white/10 pb-1.5">
                 Exit &amp; Firmware Options
               </div>
               <button
                 type="button"
                 onClick={() => onSaveAndExit(draft)}
-                className={`w-full text-left p-3 rounded border cursor-pointer ${
+                className={`w-full min-h-[48px] text-left px-4 py-3 rounded-lg border cursor-pointer ${
                   selectedRow === 0
                     ? 'bg-amber-500 text-slate-950 border-amber-400 font-bold'
                     : 'bg-[#091122] text-white border-white/10 hover:border-amber-400'
@@ -721,10 +732,10 @@ export function BiosScreen({
               <button
                 type="button"
                 onClick={onDiscardAndExit}
-                className={`w-full text-left p-3 rounded border cursor-pointer ${
+                className={`w-full min-h-[48px] text-left px-4 py-3 rounded-lg border cursor-pointer ${
                   selectedRow === 1
-                    ? 'bg-sky-500/20 text-white border-amber-400'
-                    : 'bg-[#091122] text-slate-300 border-white/10 hover:border-white/30'
+                    ? 'bg-sky-500/20 text-white border-amber-400 font-semibold'
+                    : 'bg-[#091122] text-slate-200 border-white/10 hover:border-white/30'
                 }`}
               >
                 Discard Changes &amp; Exit (Esc)
@@ -732,10 +743,10 @@ export function BiosScreen({
               <button
                 type="button"
                 onClick={handleResetDefaults}
-                className={`w-full text-left p-3 rounded border cursor-pointer ${
+                className={`w-full min-h-[48px] text-left px-4 py-3 rounded-lg border cursor-pointer ${
                   selectedRow === 2
-                    ? 'bg-sky-500/20 text-white border-amber-400'
-                    : 'bg-[#091122] text-slate-300 border-white/10 hover:border-white/30'
+                    ? 'bg-sky-500/20 text-white border-amber-400 font-semibold'
+                    : 'bg-[#091122] text-slate-200 border-white/10 hover:border-white/30'
                 }`}
               >
                 Load Optimized Defaults (F9)
@@ -745,12 +756,12 @@ export function BiosScreen({
         </div>
 
         {/* Right Side Firmware Help & Telemetry Summary */}
-        <div className="bg-[#0b152a] border border-sky-400/20 rounded-md p-3 flex flex-col justify-between text-xs space-y-3">
+        <div className="bg-[#0b152a] border border-sky-400/20 rounded-lg p-3 flex flex-col justify-between text-xs space-y-3">
           <div className="space-y-2">
-            <div className="text-amber-300 font-semibold border-b border-white/10 pb-1.5">
+            <div className="text-amber-300 font-bold border-b border-white/10 pb-1.5">
               Live Telemetry Summary
             </div>
-            <div className="space-y-1.5 text-slate-300">
+            <div className="space-y-1.5 text-slate-200">
               <div className="flex justify-between">
                 <span className="text-slate-400">Est. Load Power</span>
                 <span>
@@ -759,7 +770,7 @@ export function BiosScreen({
               </div>
               <div className="flex justify-between">
                 <span className="text-slate-400">Boot Priority #1</span>
-                <span className="text-sky-300 uppercase">
+                <span className="text-sky-300 uppercase font-semibold">
                   {draft.bootOrder[0]}
                 </span>
               </div>
@@ -774,7 +785,7 @@ export function BiosScreen({
               <div className="flex justify-between">
                 <span className="text-slate-400">OC Status</span>
                 <span
-                  className={ocUnsafe ? 'text-rose-400' : 'text-emerald-400'}
+                  className={ocUnsafe ? 'text-rose-400 font-bold' : 'text-emerald-400 font-bold'}
                 >
                   {ocUnsafe ? 'Unstable' : 'Safe'}
                 </span>
@@ -782,38 +793,35 @@ export function BiosScreen({
             </div>
           </div>
 
-          <div className="space-y-2 pt-3 border-t border-white/10 text-[11px] text-slate-400">
-            <div className="text-slate-300 font-semibold">Keyboard &amp; Mouse</div>
-            <div>Tab / Arrows: Switch &amp; Tune</div>
-            <div>F9: Load Defaults</div>
-            <div>F10: Save &amp; Reboot</div>
-            <div>Esc: Discard &amp; Exit</div>
+          <div className="space-y-1.5 pt-2.5 border-t border-white/10 text-xs text-slate-400">
+            <div className="text-slate-300 font-semibold">Controls</div>
+            <div>Tap tabs &amp; +/- buttons · F9 Defaults · F10 Save · Esc Exit</div>
           </div>
         </div>
       </div>
 
       {/* Bottom Key Legend Bar */}
-      <div className="bg-[#0e1b34] border-t border-sky-400/25 px-4 py-2 flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-300">
-        <span>RigForge UEFI Setup</span>
-        <div className="flex items-center gap-3">
+      <div className="bg-[#0e1b34] border-t border-sky-400/25 px-3 py-1.5 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-200 shrink-0">
+        <span className="hidden @sm:inline font-semibold">RigForge UEFI</span>
+        <div className="flex items-center gap-2 ml-auto">
           <button
             type="button"
             onClick={handleResetDefaults}
-            className="px-2.5 py-1 bg-slate-800 hover:bg-slate-700 rounded border border-white/10 cursor-pointer"
+            className="min-h-[42px] px-3 py-1.5 bg-slate-800 hover:bg-slate-700 rounded-lg border border-white/15 font-semibold cursor-pointer"
           >
             F9 Defaults
           </button>
           <button
             type="button"
             onClick={onDiscardAndExit}
-            className="px-2.5 py-1 bg-slate-800 hover:bg-slate-700 rounded border border-white/10 cursor-pointer"
+            className="min-h-[42px] px-3 py-1.5 bg-slate-800 hover:bg-slate-700 rounded-lg border border-white/15 font-semibold cursor-pointer"
           >
             Esc Exit
           </button>
           <button
             type="button"
             onClick={() => onSaveAndExit(draft)}
-            className="px-3 py-1 bg-amber-500 hover:bg-amber-400 text-slate-950 font-semibold rounded cursor-pointer"
+            className="min-h-[42px] px-4 py-1.5 bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold rounded-lg cursor-pointer"
           >
             F10 Save &amp; Exit
           </button>

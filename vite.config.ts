@@ -6,12 +6,50 @@ import {defineConfig} from 'vite';
 import {VitePWA} from 'vite-plugin-pwa';
 
 export default defineConfig(() => {
+  const isDevHmrDisabled = process.env.DISABLE_HMR === 'true';
+
+  const pwaManifest = {
+    id: '/',
+    name: 'RigForge — 3D PC Building Simulator',
+    short_name: 'RigForge',
+    description:
+      'Interactive 3D PC hardware assembly simulator with real compatibility checks, BIOS, OSes, and benchmarking.',
+    theme_color: '#0e1117',
+    background_color: '#0e1117',
+    display: 'fullscreen' as const,
+    orientation: 'landscape' as const,
+    start_url: '/',
+    scope: '/',
+    categories: ['games', 'simulation', 'education'],
+    icons: [
+      {
+        src: '/pwa-192x192.png',
+        sizes: '192x192',
+        type: 'image/png',
+        purpose: 'any',
+      },
+      {
+        src: '/pwa-512x512.png',
+        sizes: '512x512',
+        type: 'image/png',
+        purpose: 'any',
+      },
+      {
+        src: '/pwa-maskable-512x512.png',
+        sizes: '512x512',
+        type: 'image/png',
+        purpose: 'maskable',
+      },
+    ],
+  };
+
   return {
     plugins: [
       react(),
       tailwindcss(),
       VitePWA({
         registerType: 'autoUpdate',
+        useCredentials: true,
         includeAssets: [
           'icon.svg',
           'apple-touch-icon.png',
@@ -19,43 +57,11 @@ export default defineConfig(() => {
           'pwa-512x512.png',
           'pwa-maskable-512x512.png',
         ],
-        manifest: {
-          id: '/',
-          name: 'RigForge — 3D PC Building Simulator',
-          short_name: 'RigForge',
-          description:
-            'Interactive 3D PC hardware assembly simulator with real compatibility checks, BIOS, OSes, and benchmarking.',
-          theme_color: '#0e1117',
-          background_color: '#0e1117',
-          display: 'fullscreen',
-          orientation: 'landscape',
-          start_url: '/',
-          scope: '/',
-          categories: ['games', 'simulation', 'education'],
-          icons: [
-            {
-              src: '/pwa-192x192.png',
-              sizes: '192x192',
-              type: 'image/png',
-              purpose: 'any',
-            },
-            {
-              src: '/pwa-512x512.png',
-              sizes: '512x512',
-              type: 'image/png',
-              purpose: 'any',
-            },
-            {
-              src: '/pwa-maskable-512x512.png',
-              sizes: '512x512',
-              type: 'image/png',
-              purpose: 'maskable',
-            },
-          ],
-        },
+        manifest: pwaManifest,
         workbox: {
           maximumFileSizeToCacheInBytes: 8 * 1024 * 1024,
-          globPatterns: ['**/*.{js,css,html,ico,png,svg,woff,woff2}'],
+          globPatterns: ['**/*.{js,css,html,ico,png,jpeg,svg,woff,woff2}'],
+          globIgnores: ['**/AICADGIS_mesh_model_*.html'],
           runtimeCaching: [
             {
               urlPattern: /^https:\/\/fonts\.googleapis\.com\/.*/i,
@@ -88,10 +94,57 @@ export default defineConfig(() => {
           ],
         },
         devOptions: {
-          enabled: true,
+          enabled: !isDevHmrDisabled,
           type: 'module',
         },
       }),
+      // When DISABLE_HMR=true, vite-plugin-pwa's dev entry script throws on import.meta.hot.send.
+      // Serve manifest.webmanifest and a minimal sw.js directly in dev so PWA installability still works.
+      {
+        name: 'rigforge-dev-pwa-manifest-fallback',
+        apply: 'serve',
+        configureServer(server) {
+          if (!isDevHmrDisabled) return;
+          server.middlewares.use((req, res, next) => {
+            const url = req.url?.split('?')[0];
+            if (url === '/manifest.webmanifest') {
+              res.statusCode = 200;
+              res.setHeader('Content-Type', 'application/manifest+json; charset=utf-8');
+              res.setHeader('Cache-Control', 'no-cache');
+              res.end(JSON.stringify(pwaManifest, null, 2));
+              return;
+            }
+            if (url === '/sw.js') {
+              res.statusCode = 200;
+              res.setHeader('Content-Type', 'application/javascript; charset=utf-8');
+              res.setHeader('Cache-Control', 'no-cache');
+              res.end(
+                `self.addEventListener('install', () => self.skipWaiting());\nself.addEventListener('activate', (e) => e.waitUntil(self.clients.claim()));\nself.addEventListener('fetch', () => {});\n`,
+              );
+              return;
+            }
+            next();
+          });
+        },
+        transformIndexHtml(html) {
+          if (!isDevHmrDisabled) return html;
+          if (html.includes('manifest.webmanifest')) return html;
+          return {
+            html,
+            tags: [
+              {
+                tag: 'link',
+                attrs: {
+                  rel: 'manifest',
+                  href: '/manifest.webmanifest',
+                  crossorigin: 'use-credentials',
+                },
+                injectTo: 'head',
+              },
+            ],
+          };
+        },
+      },
       // Copies src/assets into dist/ so root-relative URLs like
       // "/src/assets/images/..." (e.g. generate_image output) still resolve
       // in production builds. Do not remove.

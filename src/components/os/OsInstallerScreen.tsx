@@ -18,6 +18,7 @@ import {
 
 interface OsInstallerScreenProps {
   hasSsd: boolean;
+  driveConnected?: boolean;
   drives: StorageDrive[];
   bios: BiosSettings;
   defaultBootOs: OsId;
@@ -28,6 +29,7 @@ interface OsInstallerScreenProps {
 
 export function OsInstallerScreen({
   hasSsd,
+  driveConnected = true,
   drives,
   bios,
   defaultBootOs,
@@ -35,6 +37,7 @@ export function OsInstallerScreen({
   onFinishAndReboot,
   onExitToBios,
 }: OsInstallerScreenProps) {
+  const driveReady = hasSsd && driveConnected;
   const [step, setStep] = useState<'os' | 'disk' | 'installing' | 'done'>('os');
   const [targetOs, setTargetOs] = useState<OsId>('pane-os');
   const [installMode, setInstallMode] = useState<'alongside' | 'clean'>(
@@ -128,7 +131,7 @@ export function OsInstallerScreen({
 
   const handleShrinkForDualBoot = () => {
     setErrorMsg(null);
-    if (!hasSsd) return;
+    if (!driveReady) return;
     const total = nvme.totalGb;
     const half = Math.floor((total - 4) / 2);
     // Keep existing OS if present and split space cleanly for dual boot
@@ -189,6 +192,10 @@ export function OsInstallerScreen({
     setErrorMsg(null);
     if (!hasSsd) {
       setErrorMsg('No NVMe SSD installed on the motherboard. Return to desk and install an SSD.');
+      return;
+    }
+    if (!driveConnected) {
+      setErrorMsg('Drive data cable is unplugged. Open Build Panel → Cables and plug the Drive cable.');
       return;
     }
     if (selectedDriveId !== 'nvme0') {
@@ -314,54 +321,52 @@ export function OsInstallerScreen({
   return (
     <div className="w-full h-full bg-[#0c1322] text-slate-100 flex flex-col overflow-hidden">
       {/* Top Installer Header */}
-      <div className="bg-[#111b30] border-b border-sky-400/20 px-4 py-2 flex items-center justify-between">
-        <div className="flex items-center gap-2">
-          <Usb className="w-4 h-4 text-sky-400" />
-          <span className="font-bold text-sm text-white">
+      <div className="min-h-[46px] bg-[#111b30] border-b border-sky-400/20 px-3 py-1.5 flex items-center justify-between gap-2 shrink-0">
+        <div className="flex items-center gap-2 min-w-0">
+          <Usb className="w-5 h-5 text-sky-400 shrink-0" />
+          <span className="font-bold text-sm text-white truncate">
             RigForge Live USB Installer
           </span>
-          <span className="text-xs text-slate-400 font-mono-tabular">
+          <span className="text-xs text-slate-400 font-mono-tabular hidden @sm:inline">
             v2.4 · USB0
           </span>
         </div>
         <button
           type="button"
           onClick={onExitToBios}
-          className="px-3 py-1 bg-slate-800 hover:bg-slate-700 border border-white/10 rounded text-xs text-slate-200 cursor-pointer"
+          className="min-h-[40px] px-3.5 py-1.5 bg-slate-800 hover:bg-slate-700 border border-white/15 rounded-lg text-xs font-semibold text-slate-100 cursor-pointer shrink-0"
         >
           Open BIOS
         </button>
       </div>
 
-      <div className="flex-1 overflow-y-auto rig-scroll p-4 space-y-3">
+      <div className="flex-1 overflow-y-auto rig-scroll p-3.5 space-y-4">
         {step === 'os' && (
           <div className="max-w-3xl mx-auto space-y-4">
             <div>
               <h2 className="text-lg font-bold text-white">
-                1. Choose Operating System &amp; Install Mode
+                1. Choose Operating System &amp; Mode
               </h2>
-              <p className="text-xs text-slate-400 mt-0.5">
-                Install Pane OS, Tux Lab Linux, or configure both side-by-side
-                with RigBoot Dual Boot.
+              <p className="text-xs text-slate-300 mt-0.5">
+                Install Pane OS, Tux Lab Linux, or both with Dual Boot.
               </p>
             </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div className="grid grid-cols-1 @md:grid-cols-2 gap-3">
               <button
                 type="button"
                 onClick={() => setTargetOs('pane-os')}
                 className={`text-left p-4 rounded-xl border transition-colors cursor-pointer space-y-1.5 ${
                   targetOs === 'pane-os'
-                    ? 'bg-sky-500/15 border-sky-400 text-white'
-                    : 'bg-[#10192d] border-white/10 text-slate-300 hover:border-white/25'
+                    ? 'bg-sky-500/20 border-sky-400 text-white'
+                    : 'bg-[#10192d] border-white/15 text-slate-300 hover:border-white/30'
                 }`}
               >
-                <div className="font-bold text-sm text-white">
+                <div className="font-bold text-base text-white">
                   Pane OS 12 Pro
                 </div>
-                <div className="text-xs text-slate-400">
-                  Windowed desktop environment, File Explorer, Task &amp; Device
-                  Manager, Driver Installer, RigWeb Shop, and all 7 RigForge apps.
+                <div className="text-xs text-slate-300">
+                  Desktop environment, Explorer, Driver Installer, RigWeb Shop, and all RigForge apps.
                 </div>
               </button>
 
@@ -370,54 +375,53 @@ export function OsInstallerScreen({
                 onClick={() => setTargetOs('tux-lab')}
                 className={`text-left p-4 rounded-xl border transition-colors cursor-pointer space-y-1.5 ${
                   targetOs === 'tux-lab'
-                    ? 'bg-amber-500/15 border-amber-400 text-white'
-                    : 'bg-[#10192d] border-white/10 text-slate-300 hover:border-white/25'
+                    ? 'bg-amber-500/20 border-amber-400 text-white'
+                    : 'bg-[#10192d] border-white/15 text-slate-300 hover:border-white/30'
                 }`}
               >
-                <div className="font-bold text-sm text-white">
+                <div className="font-bold text-base text-white">
                   Tux Lab 24.04 LTS
                 </div>
-                <div className="text-xs text-slate-400">
-                  Developer Linux desktop with full virtual filesystem terminal
-                  (ls, cd, apt, lscpu, lsblk, sensors, neofetch) and all 7 apps.
+                <div className="text-xs text-slate-300">
+                  Developer Linux desktop with interactive terminal and full RigForge suite.
                 </div>
               </button>
             </div>
 
-            <div className="bg-[#10192d] border border-white/10 rounded-xl p-4 space-y-2.5">
-              <div className="text-xs font-semibold text-slate-200">
+            <div className="bg-[#10192d] border border-white/10 rounded-xl p-3.5 space-y-2.5">
+              <div className="text-sm font-semibold text-white">
                 Installation Type
               </div>
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+              <div className="grid grid-cols-1 @md:grid-cols-2 gap-2.5">
                 <button
                   type="button"
                   onClick={() => setInstallMode('alongside')}
-                  className={`p-3 rounded-lg border text-left text-xs cursor-pointer ${
+                  className={`min-h-[54px] p-3 rounded-lg border text-left text-xs cursor-pointer ${
                     installMode === 'alongside'
-                      ? 'bg-emerald-500/15 border-emerald-400 text-white'
-                      : 'bg-[#0b1220] border-white/10 text-slate-400'
+                      ? 'bg-emerald-500/20 border-emerald-400 text-white'
+                      : 'bg-[#0b1220] border-white/10 text-slate-300'
                   }`}
                 >
-                  <div className="font-semibold text-white">
+                  <div className="font-bold text-sm text-white">
                     Custom / Dual-Boot Partition
                   </div>
-                  <div className="text-[11px] text-slate-400 mt-0.5">
-                    Keep existing partitions and install alongside for Dual Boot
+                  <div className="text-xs text-slate-300 mt-0.5">
+                    Keep existing partitions and install alongside
                   </div>
                 </button>
                 <button
                   type="button"
                   onClick={() => setInstallMode('clean')}
-                  className={`p-3 rounded-lg border text-left text-xs cursor-pointer ${
+                  className={`min-h-[54px] p-3 rounded-lg border text-left text-xs cursor-pointer ${
                     installMode === 'clean'
-                      ? 'bg-amber-500/15 border-amber-400 text-white'
-                      : 'bg-[#0b1220] border-white/10 text-slate-400'
+                      ? 'bg-amber-500/20 border-amber-400 text-white'
+                      : 'bg-[#0b1220] border-white/10 text-slate-300'
                   }`}
                 >
-                  <div className="font-semibold text-white">
+                  <div className="font-bold text-sm text-white">
                     Clean Wipe &amp; Format Drive
                   </div>
-                  <div className="text-[11px] text-slate-400 mt-0.5">
+                  <div className="text-xs text-slate-300 mt-0.5">
                     Erase NVMe0 and dedicate full drive to chosen OS
                   </div>
                 </button>
@@ -428,7 +432,7 @@ export function OsInstallerScreen({
               <button
                 type="button"
                 onClick={() => setStep('disk')}
-                className="px-5 py-2 bg-sky-500 hover:bg-sky-400 text-slate-950 font-semibold text-xs rounded-lg cursor-pointer"
+                className="min-h-[46px] px-5 py-2.5 bg-sky-500 hover:bg-sky-400 text-slate-950 font-bold text-sm rounded-lg cursor-pointer"
               >
                 Continue to Drive Partitioning →
               </button>
@@ -441,9 +445,9 @@ export function OsInstallerScreen({
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div>
                 <h2 className="text-lg font-bold text-white">
-                  2. Select Drive, Partition &amp; Format
+                  2. Select Drive &amp; Partition
                 </h2>
-                <p className="text-xs text-slate-400">
+                <p className="text-xs text-slate-300">
                   Target OS:{' '}
                   <span className="text-sky-300 font-semibold">
                     {targetOs === 'pane-os'
@@ -452,60 +456,61 @@ export function OsInstallerScreen({
                   </span>
                 </p>
               </div>
-              {hasSsd && installMode === 'alongside' && (
+              {driveReady && installMode === 'alongside' && (
                 <button
                   type="button"
                   onClick={handleShrinkForDualBoot}
-                  className="px-3 py-1.5 bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-400/40 rounded-lg text-xs font-semibold text-emerald-300 flex items-center gap-1.5 cursor-pointer"
+                  className="min-h-[42px] px-3.5 py-2 bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-400/45 rounded-lg text-xs font-bold text-emerald-200 flex items-center gap-1.5 cursor-pointer"
                 >
-                  <Layers className="w-3.5 h-3.5" />
-                  <span>Auto-Prepare Dual Boot Partitions</span>
+                  <Layers className="w-4 h-4" />
+                  <span>Auto-Prepare Dual Boot</span>
                 </button>
               )}
             </div>
 
-            {!hasSsd && (
-              <div className="p-3 rounded-lg bg-rose-500/15 border border-rose-400/35 text-xs text-rose-200">
-                No internal NVMe SSD detected. Minimize the display to Desk and
-                install an SSD in slot 05 before installing an OS.
+            {!driveReady && (
+              <div className="p-3.5 rounded-lg bg-rose-500/15 border border-rose-400/35 text-sm text-rose-200">
+                {!hasSsd
+                  ? 'No internal NVMe SSD detected. Open Build Panel and install an SSD before installing an OS.'
+                  : 'NVMe0 Drive cable is unplugged. Open Build Panel → Cables and plug the Drive cable.'}
               </div>
             )}
 
             {errorMsg && (
-              <div className="p-3 rounded-lg bg-rose-500/15 border border-rose-400/35 text-xs text-rose-200">
+              <div className="p-3.5 rounded-lg bg-rose-500/15 border border-rose-400/35 text-sm text-rose-200">
                 {errorMsg}
               </div>
             )}
 
             {/* Physical Drive Selector */}
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+            <div className="grid grid-cols-1 @md:grid-cols-2 gap-2.5">
               {drives.map((d) => (
                 <button
                   key={d.id}
                   type="button"
                   onClick={() => setSelectedDriveId(d.id)}
-                  className={`p-3 rounded-lg border text-left flex items-center justify-between cursor-pointer ${
+                  className={`min-h-[54px] p-3 rounded-lg border text-left flex items-center justify-between cursor-pointer ${
                     selectedDriveId === d.id
-                      ? 'bg-sky-500/15 border-sky-400'
-                      : 'bg-[#10192d] border-white/10 hover:border-white/25'
+                      ? 'bg-sky-500/20 border-sky-400'
+                      : 'bg-[#10192d] border-white/15 hover:border-white/30'
                   }`}
                 >
                   <div className="flex items-center gap-2.5">
                     {d.id === 'nvme0' ? (
-                      <HardDrive className="w-4 h-4 text-amber-400" />
+                      <HardDrive className="w-5 h-5 text-amber-400 shrink-0" />
                     ) : (
-                      <Usb className="w-4 h-4 text-sky-400" />
+                      <Usb className="w-5 h-5 text-sky-400 shrink-0" />
                     )}
                     <div>
-                      <div className="text-xs font-semibold text-white">
+                      <div className="text-sm font-bold text-white">
                         {d.name}
                       </div>
-                      <div className="text-[11px] text-slate-400 font-mono-tabular">
+                      <div className="text-xs text-slate-400 font-mono-tabular">
                         {d.bus} · {d.totalGb} GB
                       </div>
                     </div>
                   </div>
-                  <span className="text-[11px] font-mono-tabular text-slate-300">
+                  <span className="text-xs font-mono-tabular text-slate-300">
                     {d.partitions.length} parts
                   </span>
                 </button>
@@ -513,45 +518,45 @@ export function OsInstallerScreen({
             </div>
 
             {/* Partitions List + Create/Format Controls */}
-            <div className="bg-[#10192d] border border-white/10 rounded-xl p-4 space-y-3">
-              <div className="flex items-center justify-between text-xs">
-                <span className="font-semibold text-white">
+            <div className="bg-[#10192d] border border-white/10 rounded-xl p-3.5 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                <span className="font-bold text-sm text-white">
                   Partitions on {selectedDrive.id.toUpperCase()}
                 </span>
-                <span className="font-mono-tabular text-slate-400">
+                <span className="font-mono-tabular text-slate-300">
                   Unallocated: {unallocatedGb} GB / {selectedDrive.totalGb} GB
                 </span>
               </div>
 
-              <div className="space-y-1.5">
+              <div className="space-y-2">
                 {selectedDrive.partitions.length === 0 ? (
-                  <div className="p-4 text-center text-xs text-slate-400 bg-[#0b1220] rounded border border-dashed border-white/10">
+                  <div className="p-4 text-center text-xs text-slate-300 bg-[#0b1220] rounded-lg border border-dashed border-white/15">
                     Drive is completely unallocated ({selectedDrive.totalGb} GB free).
-                    Create a partition below or click Install to auto-format.
+                    Create a partition below or tap Install to auto-format.
                   </div>
                 ) : (
                   selectedDrive.partitions.map((p) => (
                     <div
                       key={p.id}
                       onClick={() => setSelectedPartId(p.id)}
-                      className={`p-2.5 rounded-lg border flex flex-wrap items-center justify-between gap-2 text-xs cursor-pointer ${
+                      className={`p-3 rounded-lg border flex flex-wrap items-center justify-between gap-2 text-xs cursor-pointer ${
                         selectedPartId === p.id
-                          ? 'bg-sky-500/15 border-amber-400'
+                          ? 'bg-sky-500/20 border-amber-400'
                           : 'bg-[#0b1220] border-white/10 hover:border-white/25'
                       }`}
                     >
                       <div>
-                        <span className="font-semibold text-white">
+                        <span className="font-bold text-sm text-white">
                           {p.label}
                         </span>
-                        <span className="mx-2 text-slate-600">·</span>
+                        <span className="mx-2 text-slate-500">·</span>
                         <span className="font-mono-tabular text-slate-300">
                           {p.sizeGb} GB ({p.fs})
                         </span>
                         {p.os && (
                           <>
-                            <span className="mx-2 text-slate-600">·</span>
-                            <span className="text-emerald-300 font-medium">
+                            <span className="mx-2 text-slate-500">·</span>
+                            <span className="text-emerald-300 font-semibold">
                               {p.os === 'pane-os' ? 'Pane OS' : 'Tux Lab'}
                             </span>
                           </>
@@ -559,16 +564,16 @@ export function OsInstallerScreen({
                       </div>
 
                       {selectedDriveId === 'nvme0' && (
-                        <div className="flex items-center gap-1.5">
+                        <div className="flex items-center gap-2">
                           <button
                             type="button"
                             onClick={(e) => {
                               e.stopPropagation();
                               handleFormatPartition(p.id);
                             }}
-                            className="px-2 py-1 bg-slate-800 hover:bg-slate-700 rounded text-[11px] text-slate-200 flex items-center gap-1 cursor-pointer"
+                            className="min-h-[38px] px-3 py-1 bg-slate-800 hover:bg-slate-700 rounded-md text-xs font-semibold text-slate-200 flex items-center gap-1 cursor-pointer"
                           >
-                            <RefreshCw className="w-3 h-3" />
+                            <RefreshCw className="w-3.5 h-3.5" />
                             <span>Format</span>
                           </button>
                           <button
@@ -577,9 +582,9 @@ export function OsInstallerScreen({
                               e.stopPropagation();
                               handleDeletePartition(p.id);
                             }}
-                            className="px-2 py-1 bg-rose-500/15 hover:bg-rose-500/30 rounded text-[11px] text-rose-300 flex items-center gap-1 cursor-pointer"
+                            className="min-h-[38px] px-3 py-1 bg-rose-500/20 hover:bg-rose-500/35 rounded-md text-xs font-semibold text-rose-200 flex items-center gap-1 cursor-pointer"
                           >
-                            <Trash2 className="w-3 h-3" />
+                            <Trash2 className="w-3.5 h-3.5" />
                             <span>Delete</span>
                           </button>
                         </div>
@@ -590,8 +595,8 @@ export function OsInstallerScreen({
               </div>
 
               {selectedDriveId === 'nvme0' && unallocatedGb >= 40 && (
-                <div className="pt-2 border-t border-white/10 flex flex-wrap items-center gap-2 text-xs">
-                  <span className="text-slate-300 font-medium">
+                <div className="pt-2.5 border-t border-white/10 flex flex-wrap items-center gap-2 text-xs">
+                  <span className="text-slate-200 font-semibold">
                     Create Partition:
                   </span>
                   <input
@@ -602,7 +607,7 @@ export function OsInstallerScreen({
                     onChange={(e) =>
                       setNewPartSizeGb(parseInt(e.target.value, 10) || 40)
                     }
-                    className="w-24 px-2 py-1 bg-[#0b1220] border border-white/15 rounded font-mono-tabular text-white"
+                    className="w-24 min-h-[40px] px-2.5 py-1 bg-[#0b1220] border border-white/15 rounded-md font-mono-tabular text-white"
                   />
                   <span className="text-slate-400">GB</span>
                   <select
@@ -612,7 +617,7 @@ export function OsInstallerScreen({
                         e.target.value as 'NTFS' | 'ext4' | 'FAT32',
                       )
                     }
-                    className="px-2 py-1 bg-[#0b1220] border border-white/15 rounded text-white"
+                    className="min-h-[40px] px-2.5 py-1 bg-[#0b1220] border border-white/15 rounded-md text-white"
                   >
                     <option value="NTFS">NTFS</option>
                     <option value="ext4">ext4</option>
@@ -621,28 +626,28 @@ export function OsInstallerScreen({
                   <button
                     type="button"
                     onClick={handleCreatePartition}
-                    className="px-3 py-1 bg-slate-800 hover:bg-slate-700 border border-white/15 rounded text-white flex items-center gap-1 cursor-pointer"
+                    className="min-h-[40px] px-3.5 py-1 bg-slate-800 hover:bg-slate-700 border border-white/15 rounded-md text-white font-semibold flex items-center gap-1 cursor-pointer"
                   >
-                    <Plus className="w-3.5 h-3.5" />
+                    <Plus className="w-4 h-4" />
                     <span>Create</span>
                   </button>
                 </div>
               )}
             </div>
 
-            <div className="flex items-center justify-between">
+            <div className="flex flex-wrap items-center justify-between gap-2">
               <button
                 type="button"
                 onClick={() => setStep('os')}
-                className="px-4 py-2 bg-slate-800 hover:bg-slate-700 rounded-lg text-xs text-slate-200 cursor-pointer"
+                className="min-h-[46px] px-4 py-2 bg-slate-800 hover:bg-slate-700 rounded-lg text-sm font-semibold text-slate-200 cursor-pointer"
               >
                 ← Back
               </button>
               <button
                 type="button"
-                disabled={!hasSsd}
+                disabled={!driveReady}
                 onClick={handleStartInstall}
-                className="px-5 py-2 bg-amber-500 hover:bg-amber-400 disabled:opacity-40 text-slate-950 font-semibold text-xs rounded-lg cursor-pointer"
+                className="min-h-[46px] px-5 py-2.5 bg-amber-500 hover:bg-amber-400 disabled:opacity-40 text-slate-950 font-bold text-sm rounded-lg cursor-pointer"
               >
                 Install {targetOs === 'pane-os' ? 'Pane OS' : 'Tux Lab'} Now →
               </button>
@@ -651,9 +656,9 @@ export function OsInstallerScreen({
         )}
 
         {step === 'installing' && (
-          <div className="max-w-2xl mx-auto py-8 space-y-5">
+          <div className="max-w-2xl mx-auto py-6 space-y-4">
             <div className="flex items-center gap-3">
-              <Cpu className="w-6 h-6 text-sky-400" />
+              <Cpu className="w-7 h-7 text-sky-400 shrink-0" />
               <div>
                 <h2 className="text-lg font-bold text-white">
                   Installing{' '}
@@ -661,25 +666,25 @@ export function OsInstallerScreen({
                     ? 'Pane OS 12 Pro'
                     : 'Tux Lab 24.04 LTS'}
                 </h2>
-                <p className="text-xs text-slate-400">
+                <p className="text-xs text-slate-300">
                   Do not power off your workbench during disk imaging.
                 </p>
               </div>
             </div>
 
-            <div className="space-y-1.5">
-              <div className="h-2.5 w-full bg-[#070b14] rounded-full overflow-hidden border border-white/10">
+            <div className="space-y-2">
+              <div className="h-3.5 w-full bg-[#070b14] rounded-full overflow-hidden border border-white/10">
                 <div
                   className="h-full bg-sky-400 transition-all duration-100"
                   style={{ width: `${progress}%` }}
                 />
               </div>
-              <div className="text-right font-mono-tabular text-xs text-sky-300">
+              <div className="text-right font-mono-tabular text-sm font-bold text-sky-300">
                 {progress}%
               </div>
             </div>
 
-            <div className="bg-[#070b14] border border-white/10 rounded-lg p-3.5 font-mono-tabular text-xs space-y-1.5 text-slate-300">
+            <div className="bg-[#070b14] border border-white/10 rounded-lg p-3.5 font-mono-tabular text-xs space-y-1.5 text-slate-200">
               {logLines.map((line, i) => (
                 <div key={i}>{line}</div>
               ))}
@@ -688,13 +693,13 @@ export function OsInstallerScreen({
         )}
 
         {step === 'done' && (
-          <div className="max-w-xl mx-auto py-8 text-center space-y-5">
+          <div className="max-w-xl mx-auto py-6 text-center space-y-4">
             <CheckCircle2 className="w-12 h-12 text-emerald-400 mx-auto" />
-            <div className="space-y-1">
+            <div className="space-y-1.5">
               <h2 className="text-xl font-bold text-white">
                 Installation Complete
               </h2>
-              <p className="text-xs text-slate-300">
+              <p className="text-sm text-slate-200">
                 {targetOs === 'pane-os'
                   ? 'Pane OS 12 Pro'
                   : 'Tux Lab 24.04 LTS'}{' '}
@@ -704,18 +709,18 @@ export function OsInstallerScreen({
                   : ''}
               </p>
               {bios.bootOrder[0] === 'usb' && (
-                <p className="text-[11px] text-amber-300 pt-1">
+                <p className="text-xs text-amber-300 pt-1">
                   Note: USB is currently #1 in BIOS Boot Order. Rebooting will
                   auto-switch NVMe0 to #1 unless you stay in Boot Menu.
                 </p>
               )}
             </div>
 
-            <div className="flex flex-wrap items-center justify-center gap-3">
+            <div className="flex flex-wrap items-center justify-center gap-2.5">
               <button
                 type="button"
                 onClick={() => onFinishAndReboot(targetOs, true)}
-                className="px-5 py-2.5 bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-semibold text-xs rounded-lg cursor-pointer"
+                className="min-h-[46px] px-5 py-2.5 bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold text-sm rounded-lg cursor-pointer"
               >
                 Reboot into{' '}
                 {targetOs === 'pane-os' ? 'Pane OS' : 'Tux Lab'}
@@ -724,7 +729,7 @@ export function OsInstallerScreen({
                 <button
                   type="button"
                   onClick={() => onFinishAndReboot('boot-menu', true)}
-                  className="px-4 py-2.5 bg-sky-500 hover:bg-sky-400 text-slate-950 font-semibold text-xs rounded-lg cursor-pointer"
+                  className="min-h-[46px] px-4 py-2.5 bg-sky-500 hover:bg-sky-400 text-slate-950 font-bold text-sm rounded-lg cursor-pointer"
                 >
                   Reboot to Dual-Boot Menu
                 </button>
@@ -732,9 +737,9 @@ export function OsInstallerScreen({
               <button
                 type="button"
                 onClick={() => setStep('os')}
-                className="px-4 py-2.5 bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs rounded-lg cursor-pointer"
+                className="min-h-[46px] px-4 py-2.5 bg-slate-800 hover:bg-slate-700 text-slate-200 font-semibold text-sm rounded-lg cursor-pointer"
               >
-                Install Another OS (Dual Boot)
+                Install Another OS
               </button>
             </div>
           </div>

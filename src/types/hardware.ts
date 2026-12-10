@@ -7,7 +7,12 @@ export type CoreSlotId =
   | 'cooler'
   | 'gpu';
 
-export type PeripheralSlotId = 'monitor' | 'keyboard' | 'mouse' | 'headset';
+export type PeripheralSlotId =
+  | 'monitor'
+  | 'keyboard'
+  | 'mouse'
+  | 'headset'
+  | 'router';
 
 export type SlotId = CoreSlotId | PeripheralSlotId;
 
@@ -119,6 +124,10 @@ export interface MalwareEntry {
   fpsPenaltyRatio: number;
 }
 
+export type ForgePlayGameId = 'neon-racer' | 'block-runner' | 'space-blaster';
+
+export type GraphicsQualityPreset = 'low' | 'medium' | 'high';
+
 export interface SystemSoftwareState {
   drives: StorageDrive[];
   defaultBootOs: OsId;
@@ -128,6 +137,7 @@ export interface SystemSoftwareState {
   paneWallpaper: 'obsidian' | 'amber-grid' | 'cobalt';
   powerPlan: 'balanced' | 'high-performance';
   vfs: VfsNode;
+  installedGames?: ForgePlayGameId[];
 }
 
 export interface BenchmarkRunRecord {
@@ -165,6 +175,7 @@ export interface MotherboardPart extends BasePart {
   ramType: 'DDR5';
   maxRamSpeed: number;
   vrmTier: number;
+  wifiSupported: boolean;
 }
 
 export interface CpuPart extends BasePart {
@@ -246,6 +257,35 @@ export interface HeadsetPart extends BasePart {
   hasRgb: boolean;
 }
 
+export interface RouterPart extends BasePart {
+  slot: 'router';
+  tier: 'slow' | 'fast' | 'fiber';
+  speedMbps: number;
+  hasWifi: boolean;
+}
+
+export type IspPlanId = 'none' | 'slow' | 'fast' | 'fiber';
+
+export interface InternetState {
+  ispPlan: IspPlanId;
+  routerConnected: boolean;
+  wifiEnabled: boolean;
+}
+
+export interface InternetStatus {
+  connected: boolean;
+  via: 'lan' | 'wifi' | 'none';
+  speedMbps: number;
+  routerInstalled: boolean;
+  routerSpeedMbps: number;
+  ispPlan: IspPlanId;
+  ispSpeedMbps: number;
+  lanConnected: boolean;
+  moboWifiSupported: boolean;
+  wifiEnabled: boolean;
+  reason: string;
+}
+
 export type AnyHardwarePart =
   | MotherboardPart
   | CpuPart
@@ -257,7 +297,8 @@ export type AnyHardwarePart =
   | MonitorPart
   | KeyboardPart
   | MousePart
-  | HeadsetPart;
+  | HeadsetPart
+  | RouterPart;
 
 export type InstalledBuild = Partial<Record<SlotId, AnyHardwarePart>>;
 
@@ -298,7 +339,8 @@ export type JobScenarioId =
   | 'fix-drivers'
   | 'remove-malware'
   | 'repair-boot'
-  | 'dual-boot';
+  | 'dual-boot'
+  | 'repair-network';
 
 export interface ClientContract {
   id: string;
@@ -317,6 +359,7 @@ export interface ClientContract {
   requiresCleanDrivers?: boolean;
   requiresZeroMalware?: boolean;
   requiresNvmeFirstBoot?: boolean;
+  requiresInternet?: boolean;
   reward: number;
 }
 
@@ -356,6 +399,77 @@ export interface PrebuiltRigPreset {
     keyboard: string;
     mouse: string;
     headset: string;
+    router?: string;
   };
 }
+
+export type WorkshopItemKind = 'box-sealed' | 'box-empty' | 'loose-part';
+
+export interface WorkshopItemRecord {
+  id: string;
+  kind: WorkshopItemKind;
+  partId: string;
+  position: [number, number, number];
+  rotationY: number;
+}
+
+export interface FreeRoamActionState {
+  holdingKind: WorkshopItemKind | null;
+  holdingPartId: string | null;
+  holdingLabel: string | null;
+  targetPrompt: string | null;
+  canPickUp: boolean;
+  pickUpLabel: string;
+  canDrop: boolean;
+  dropLabel: string;
+  canOpen: boolean;
+  openLabel: string;
+  canToggleDoor?: boolean;
+  doorLabel?: string;
+  isOutdoors?: boolean;
+  canRotate: boolean;
+  canJump: boolean;
+  canCrouch: boolean;
+  isCrouching: boolean;
+}
+
+export type CableId =
+  | 'psu-mains'
+  | 'atx-24pin'
+  | 'eps-cpu'
+  | 'pcie-gpu'
+  | 'drive-data'
+  | 'displayport'
+  | 'usb-keyboard'
+  | 'usb-mouse'
+  | 'lan-ethernet';
+
+export type CableConnections = Record<CableId, boolean>;
+
+export interface CableSpec {
+  id: CableId;
+  label: string;
+  plugLabel: string;
+  portLabel: string;
+  requiredSlots: SlotId[];
+  colorHex: string;
+  missingEffect: string;
+  cameraFocus: CameraPresetId;
+}
+
+export type MonitorUiScale = 'normal' | 'large' | 'xlarge';
+
+export const MONITOR_UI_SCALE_KEY = 'rigforge_ui_scale_v1';
+
+export const MONITOR_UI_SCALE_LABELS: Record<MonitorUiScale, string> = {
+  normal: 'Normal',
+  large: 'Large',
+  xlarge: 'Extra Large',
+};
+
+export const MONITOR_UI_SCALE_ORDER: MonitorUiScale[] = [
+  'normal',
+  'large',
+  'xlarge',
+];
 

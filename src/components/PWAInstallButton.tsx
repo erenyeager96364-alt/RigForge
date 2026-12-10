@@ -59,10 +59,10 @@ export function PWAInstallButton() {
             ) : (
               <div className="text-xs text-slate-300 leading-relaxed space-y-2">
                 <p>
-                  <strong>Direct Android Install:</strong> Open this app in Chrome on Android (sign in if using the preview URL), open the <strong>⋮ Menu</strong>, and tap <strong>Install app</strong> / <strong>Add to Home screen</strong>.
+                  <strong>Install Directly on Android:</strong> Open the app URL directly in <strong>Chrome on Android</strong> (not an in-app browser), tap the <strong>⋮ Menu</strong>, and choose <strong>Add to Home screen</strong> / <strong>Install app</strong>.
                 </p>
                 <p>
-                  <strong>Downloadable .APK File:</strong> First click <strong>Share / Deploy</strong> in the top toolbar so your public URL goes live, then paste that published URL into <strong>PWABuilder.com</strong> to package a signed Android APK.
+                  <strong>Why PWABuilder says &quot;missing manifest&quot;:</strong> AI Studio preview links require Google login, so external tools only see a sign-in page. Deploy/host the app publicly (e.g. AI Studio Deploy with public access, or export &amp; drop <code className="text-amber-300">dist/</code> onto Netlify/Vercel/Cloudflare Pages), then paste that public URL into <strong>PWABuilder.com</strong> to generate your <strong>.apk</strong>.
                 </p>
               </div>
             )}

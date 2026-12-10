@@ -1,0 +1,184 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1600 900" preserveAspectRatio="xMidYMid slice">
+  <defs>
+    <radialGradient id="skyGlow" cx="50%" cy="44%" r="72%">
+      <stop offset="0%" stop-color="#e8eff9" />
+      <stop offset="55%" stop-color="#cfe0f3" />
+      <stop offset="100%" stop-color="#b9cce6" />
+    </radialGradient>
+
+    <radialGradient id="ambientBlue" cx="50%" cy="54%" r="48%">
+      <stop offset="0%" stop-color="#8bb8f0" stop-opacity="0.45" />
+      <stop offset="65%" stop-color="#a8caf2" stop-opacity="0.16" />
+      <stop offset="100%" stop-color="#b9cce6" stop-opacity="0" />
+    </radialGradient>
+
+    <linearGradient id="petalDeep" x1="15%" y1="85%" x2="85%" y2="10%">
+      <stop offset="0%" stop-color="#04296b" />
+      <stop offset="48%" stop-color="#0b4cc4" />
+      <stop offset="100%" stop-color="#1976f5" />
+    </linearGradient>
+
+    <linearGradient id="petalMid" x1="20%" y1="90%" x2="80%" y2="8%">
+      <stop offset="0%" stop-color="#073ea3" />
+      <stop offset="45%" stop-color="#1268e8" />
+      <stop offset="100%" stop-color="#3fa3ff" />
+    </linearGradient>
+
+    <linearGradient id="petalBright" x1="10%" y1="80%" x2="90%" y2="15%">
+      <stop offset="0%" stop-color="#0d5be0" />
+      <stop offset="50%" stop-color="#2290ff" />
+      <stop offset="100%" stop-color="#6ac8ff" />
+    </linearGradient>
+
+    <linearGradient id="petalRim" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#9be0ff" stop-opacity="0.85" />
+      <stop offset="60%" stop-color="#3ba5ff" stop-opacity="0.55" />
+      <stop offset="100%" stop-color="#0c54cf" stop-opacity="0.9" />
+    </linearGradient>
+
+    <linearGradient id="petalShadow" x1="0%" y1="100%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#021947" />
+      <stop offset="55%" stop-color="#073b9c" />
+      <stop offset="100%" stop-color="#0e64e3" />
+    </linearGradient>
+
+    <filter id="softDrop" x="-15%" y="-15%" width="130%" height="130%">
+      <feDropShadow dx="0" dy="18" stdDeviation="24" flood-color="#072c6b" flood-opacity="0.28" />
+    </filter>
+    <filter id="foldShadow" x="-10%" y="-10%" width="120%" height="120%">
+      <feDropShadow dx="-8" dy="10" stdDeviation="12" flood-color="#02163b" flood-opacity="0.38" />
+    </filter>
+  </defs>
+
+  <!-- Soft daylight blue-grey canvas -->
+  <rect width="1600" height="900" fill="url(#skyGlow)" />
+  <rect width="1600" height="900" fill="url(#ambientBlue)" />
+
+  <!-- Subtle atmospheric depth rings -->
+  <circle cx="800" cy="480" r="430" fill="#ffffff" opacity="0.14" />
+
+  <!-- Sculpted Layered Blue Bloom Sculpture -->
+  <g filter="url(#softDrop)">
+    <!-- Back top-right sweeping crest -->
+    <path
+      d="M720 450 C690 220, 880 75, 1085 110 C1235 135, 1280 285, 1210 420 C1155 525, 995 570, 820 555 Z"
+      fill="url(#petalDeep)"
+    />
+    <path
+      d="M735 450 C715 245, 895 105, 1075 140 C1190 162, 1230 285, 1175 405 C1120 510, 975 545, 815 535 Z"
+      fill="url(#petalMid)"
+      opacity="0.88"
+    />
+
+    <!-- Right bottom sweeping wing -->
+    <path
+      d="M845 525 C990 410, 1255 435, 1345 585 C1405 685, 1365 815, 1245 875 L765 875 C730 760, 755 600, 845 525 Z"
+      fill="url(#petalShadow)"
+    />
+    <path
+      d="M860 540 C1000 435, 1230 460, 1310 595 C1360 680, 1330 795, 1230 855 L810 855 C775 745, 785 605, 860 540 Z"
+      fill="url(#petalDeep)"
+    />
+    <path
+      d="M905 565 C1030 485, 1205 520, 1265 630 C1305 705, 1275 795, 1190 845 L880 845 C840 745, 840 615, 905 565 Z"
+      fill="url(#petalMid)"
+      opacity="0.72"
+    />
+
+    <!-- Upper-left layered ribbon folds -->
+    <g filter="url(#foldShadow)">
+      <path
+        d="M830 520 C675 505, 535 375, 575 245 C605 150, 725 125, 835 190 C945 255, 985 385, 910 495 Z"
+        fill="url(#petalShadow)"
+      />
+      <path
+        d="M805 535 C630 535, 455 455, 445 315 C438 220, 535 170, 645 210 C755 250, 830 375, 840 500 Z"
+        fill="url(#petalDeep)"
+      />
+      <path
+        d="M780 545 C585 570, 360 510, 325 385 C300 295, 390 230, 515 265 C640 300, 755 415, 795 525 Z"
+        fill="url(#petalMid)"
+      />
+    </g>
+
+    <!-- Front-left luminous overlapping petals -->
+    <g filter="url(#foldShadow)">
+      <path
+        d="M835 555 C665 660, 415 685, 295 575 C215 500, 245 385, 365 375 C490 365, 650 455, 810 535 Z"
+        fill="url(#petalMid)"
+      />
+      <path
+        d="M830 570 C675 685, 450 725, 340 635 C270 575, 305 475, 420 465 C540 455, 680 515, 825 565 Z"
+        fill="url(#petalBright)"
+        opacity="0.92"
+      />
+    </g>
+
+    <!-- Foreground central-bottom curled ribbon -->
+    <g filter="url(#foldShadow)">
+      <path
+        d="M860 545 C755 685, 655 815, 470 865 L245 865 C225 765, 315 650, 465 615 C615 580, 765 555, 860 545 Z"
+        fill="url(#petalDeep)"
+      />
+      <path
+        d="M875 555 C785 695, 695 815, 535 865 L350 865 C345 775, 430 675, 565 635 C685 600, 795 575, 875 555 Z"
+        fill="url(#petalBright)"
+        opacity="0.88"
+      />
+    </g>
+
+    <!-- Crisp folded inner flower ripples (characteristic Bloom fan ribs) -->
+    <g filter="url(#foldShadow)">
+      <path
+        d="M785 500 C745 360, 815 215, 965 190 C1085 170, 1175 245, 1150 355 C1125 465, 975 540, 805 535 Z"
+        fill="url(#petalBright)"
+        opacity="0.95"
+      />
+      <path
+        d="M805 505 C780 390, 840 275, 965 255 C1065 240, 1135 305, 1110 395 C1085 485, 955 540, 820 530 Z"
+        fill="url(#petalMid)"
+      />
+      <path
+        d="M820 515 C810 420, 865 335, 965 320 C1045 308, 1095 360, 1075 430 C1055 495, 950 538, 835 530 Z"
+        fill="url(#petalBright)"
+        opacity="0.94"
+      />
+      <path
+        d="M835 520 C840 450, 890 390, 965 380 C1025 372, 1060 410, 1042 462 C1025 510, 940 538, 845 532 Z"
+        fill="url(#petalDeep)"
+        opacity="0.9"
+      />
+    </g>
+
+    <!-- Subtle bright edge highlights on layered petals -->
+    <path
+      d="M788 492 C752 355, 822 215, 968 192 C1078 175, 1160 238, 1150 340"
+      fill="none"
+      stroke="url(#petalRim)"
+      stroke-width="3.5"
+      stroke-linecap="round"
+    />
+    <path
+      d="M328 386 C305 298, 392 232, 515 267 C636 302, 745 410, 788 518"
+      fill="none"
+      stroke="url(#petalRim)"
+      stroke-width="3"
+      stroke-linecap="round"
+    />
+    <path
+      d="M342 634 C272 576, 306 476, 420 467 C538 457, 675 515, 818 562"
+      fill="none"
+      stroke="url(#petalRim)"
+      stroke-width="3"
+      stroke-linecap="round"
+    />
+    <path
+      d="M862 542 C1000 438, 1228 462, 1308 595"
+      fill="none"
+      stroke="url(#petalRim)"
+      stroke-width="3"
+      stroke-linecap="round"
+      opacity="0.8"
+    />
+  </g>
+</svg>

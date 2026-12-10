@@ -5,11 +5,21 @@ import {
   CSS3DObject,
   CSS3DRenderer,
 } from 'three/addons/renderers/CSS3DRenderer.js';
-import { CASE_FINISHES, RGB_PRESETS } from '../data/catalog';
+import {
+  CABLE_SPECS,
+  CASE_FINISHES,
+  createDefaultCables,
+  HARDWARE_CATALOG,
+  RGB_PRESETS,
+  SLOT_ORDER,
+} from '../data/catalog';
 import {
   AnyHardwarePart,
+  CableConnections,
+  CableId,
   CameraPresetId,
   CaseFinishId,
+  FreeRoamActionState,
   GpuPart,
   InstalledBuild,
   MonitorPart,
@@ -17,7 +27,9 @@ import {
   RgbEffectId,
   RgbPresetId,
   SlotId,
+  WorkshopItemRecord,
 } from '../types/hardware';
+import { canInstallPart } from '../utils/simulation';
 import {
   AnimatedFanRef,
   buildHardwareModel,
@@ -36,6 +48,23 @@ import {
   drawMonitorScreen,
   MonitorScreenVisualMode,
 } from './textures';
+import {
+  buildSamsungS26UltraModel,
+  BuiltPhoneModel,
+  PhoneFinishId,
+} from './phoneModel';
+import {
+  buildDeliveryBoxMesh,
+  BUYBACK_TRAY_POS,
+  clearWorkshopPropTextureCache,
+  createSignBannerTexture,
+  DELIVERY_DOOR_ZONE,
+  getBoxDimensionsForPart,
+  getLoosePartBaseOffsetY,
+  TRASH_BIN_POS,
+  WORKSHOP_FLOOR_Y,
+} from './workshopProps';
+import { buildTownAndParkEnvironment } from './townEnvironment';
 
 interface SlotMountConfig {
   basePos: THREE.Vector3;
@@ -128,6 +157,14 @@ const SLOT_MOUNTS: Record<SlotId, SlotMountConfig> = {
     hitOffset: new THREE.Vector3(0, 0.68, 0),
     rotationY: 0.34,
   },
+  router: {
+    basePos: new THREE.Vector3(2.45, 0.0, -1.45),
+    explodeOffset: new THREE.Vector3(0, 0, 0),
+    installEntryOffset: new THREE.Vector3(0, 0.7, 0),
+    hitSize: new THREE.Vector3(1.1, 0.78, 0.75),
+    hitOffset: new THREE.Vector3(0, 0.34, 0),
+    rotationY: -0.25,
+  },
 };
 
 const CAMERA_TARGETS: Record<
@@ -179,6 +216,22 @@ const _colorScratch = new THREE.Color();
 export interface SceneCallbacks {
   onSelectSlot: (slot: SlotId) => void;
   onHoverSlot: (slot: SlotId | null) => void;
+  onFreeRoamActionChange?: (state: FreeRoamActionState) => void;
+  onFreeRoamPickUpItem?: (itemId: string) => void;
+  onFreeRoamPickUpInstalled?: (slot: SlotId) => void;
+  onFreeRoamDropAt?: (pos: [number, number, number], rotY: number) => void;
+  onFreeRoamInstallHeld?: (slot: SlotId) => void;
+  onFreeRoamOpenBox?: (
+    itemId: string | null,
+    dropEmptyPos: [number, number, number],
+    dropEmptyRotY: number,
+  ) => void;
+  onFreeRoamTrashHeld?: () => void;
+  onFreeRoamSellHeld?: () => void;
+  onSelectCablePlug?: (cableId: CableId | null) => void;
+  onConnectCable?: (cableId: CableId) => void;
+  onDisconnectCable?: (cableId: CableId) => void;
+  onOpenPhone?: () => void;
 }
 
 export class PCBuilderEngine {
@@ -211,6 +264,11 @@ export class PCBuilderEngine {
   private installedMeshes: Partial<Record<SlotId, BuiltPartResult>> = {};
   private installAnimProgress: Partial<Record<SlotId, number>> = {};
   private cablesGroup = new THREE.Group();
+  private cableState: CableConnections = createDefaultCables(true);
+  private cableHitList: THREE.Mesh[] = [];
+  private cableWiringMode = false;
+  private selectedPlugCableId: CableId | null = null;
+  private hoveredCableHit: { kind: 'plug' | 'port'; cableId: CableId } | null = null;
   private sharedCableMat = new THREE.MeshStandardMaterial({
     color: 0x1a1e26,
     roughness: 0.72,
@@ -224,17 +282,21 @@ export class PCBuilderEngine {
 
   // Interactive slot raycast hitboxes + wireframe outlines
   private raycaster = new THREE.Raycaster();
+  private cableRaycaster = new THREE.Raycaster();
   private pointerNdc = new THREE.Vector2();
   private slotHitMeshes: Partial<Record<SlotId, THREE.Mesh>> = {};
   private slotHitList: THREE.Mesh[] = [];
   private slotOutlines: Partial<Record<SlotId, THREE.LineSegments>> = {};
   private activeSlot: SlotId | null = 'motherboard';
   private hoveredSlot: SlotId | null = null;
+  private deskPhoneModel: BuiltPhoneModel | null = null;
+  private deskPhoneStandGroup = new THREE.Group();
   private lastPointerMoveTs = 0;
   private pointerDownPos = { x: 0, y: 0 };
 
   // Dynamic simulation state
   private isTitleShowcase = true;
+  private workshopRenderPaused = false;
   private explodedTarget = 0;
   private explodedCurrent = 0;
   private explodedApplied = -1;
@@ -250,6 +312,7 @@ export class PCBuilderEngine {
   private simTempC = 36;
   private simFps = 144;
   private monitorScreenMode: MonitorScreenVisualMode = 'pane-os';
+  private monitorUiScale: 'normal' | 'large' | 'xlarge' = 'large';
   private lastAioKey = '';
   private lastMonitorKey = '';
 
@@ -257,8 +320,11 @@ export class PCBuilderEngine {
   private navigationMode: NavigationMode = 'build';
   private freeRoamYaw = 0;
   private freeRoamPitch = -0.14;
-  private freeRoamDragging = false;
+  private lookPointerId: number | null = null;
   private freeRoamLastPointer = { x: 0, y: 0 };
+  private isCrouching = false;
+  private jumpOffsetY = 0;
+  private velY = 0;
   private moveKeys = {
     forward: false,
     backward: false,
@@ -270,6 +336,70 @@ export class PCBuilderEngine {
   private camTransitioning = false;
   private camGoalPos = new THREE.Vector3();
   private camGoalTarget = new THREE.Vector3();
+
+  // Workshop delivery boxes, loose parts & Free Roam interaction
+  private freeRoamRaycaster = new THREE.Raycaster();
+  private centerNdc = new THREE.Vector2(0, 0);
+  private workshopItemsGroup = new THREE.Group();
+  private workshopItemHitList: THREE.Mesh[] = [];
+  private workshopItemGroups = new Map<string, THREE.Group>();
+  private workshopItems: WorkshopItemRecord[] = [];
+  private heldItem: WorkshopItemRecord | null = null;
+  private heldItemGroup = new THREE.Group();
+  private heldRotationY = 0;
+  private surfaceHitList: THREE.Mesh[] = [];
+  private placementGhostGroup = new THREE.Group();
+  private placementGhostBox: THREE.LineSegments;
+  private placementGhostFill: THREE.Mesh;
+  private lastActionEvalTs = 0;
+  private lastActionSig = '';
+  private doorPivotGroup = new THREE.Group();
+  private doorHitMesh: THREE.Mesh | null = null;
+  private doorOpenTarget = false;
+  private doorOpenFactor = 0;
+  private townColliders: [number, number, number, number][] = [];
+  private fountainWaterMesh: THREE.Mesh | null = null;
+  private pondWaterMesh: THREE.Mesh | null = null;
+  private currentFreeRoamAction: FreeRoamActionState = {
+    holdingKind: null,
+    holdingPartId: null,
+    holdingLabel: null,
+    targetPrompt: null,
+    canPickUp: false,
+    pickUpLabel: 'Pick Up',
+    canDrop: false,
+    dropLabel: 'Drop',
+    canOpen: false,
+    openLabel: 'Open',
+    canToggleDoor: false,
+    doorLabel: 'Open Door',
+    isOutdoors: false,
+    canRotate: false,
+    canJump: true,
+    canCrouch: true,
+    isCrouching: false,
+  };
+  private resolvedInteraction: {
+    targetItemId: string | null;
+    targetInstalledSlot: SlotId | null;
+    targetOpenBoxId: string | null;
+    targetDoor: boolean;
+    dropMode: 'world' | 'install' | 'trash' | 'sell' | null;
+    dropSlot: SlotId | null;
+    dropPos: [number, number, number];
+    dropSize: [number, number, number];
+    ghostValid: boolean;
+  } = {
+    targetItemId: null,
+    targetInstalledSlot: null,
+    targetOpenBoxId: null,
+    targetDoor: false,
+    dropMode: null,
+    dropSlot: null,
+    dropPos: [0, WORKSHOP_FLOOR_Y, 0],
+    dropSize: [1, 0.5, 1],
+    ghostValid: false,
+  };
 
   // Loop management with smart idle sleep + adaptive pacing
   private frameId = 0;
@@ -294,6 +424,7 @@ export class PCBuilderEngine {
     this.renderer = new THREE.WebGLRenderer({
       antialias: true,
       powerPreference: 'high-performance',
+      preserveDrawingBuffer: true,
     });
     const glCtx = this.renderer.getContext();
     const ext = glCtx?.getExtension('WEBGL_debug_renderer_info');
@@ -334,14 +465,16 @@ export class PCBuilderEngine {
     container.appendChild(this.cssRenderer.domElement);
 
     this.monitorPortalEl = document.createElement('div');
-    this.monitorPortalEl.style.width = '720px';
-    this.monitorPortalEl.style.height = '418px';
+    this.monitorPortalEl.style.width = '496px';
+    this.monitorPortalEl.style.height = '288px';
     this.monitorPortalEl.style.overflow = 'hidden';
     this.monitorPortalEl.style.backfaceVisibility = 'hidden';
     this.monitorPortalEl.style.pointerEvents = 'auto';
     this.monitorPortalEl.style.display = 'none';
     this.monitorPortalEl.style.background = '#06090f';
     this.monitorPortalEl.style.borderRadius = '2px';
+    this.monitorPortalEl.style.containerType = 'inline-size';
+    this.monitorPortalEl.dataset.uiScale = this.monitorUiScale;
 
     this.monitorCssObj = new CSS3DObject(this.monitorPortalEl);
     this.monitorCssObj.visible = false;
@@ -352,8 +485,8 @@ export class PCBuilderEngine {
     );
 
     this.scene = new THREE.Scene();
-    this.scene.background = new THREE.Color('#0f141d');
-    this.scene.fog = new THREE.FogExp2('#0f141d', 0.014);
+    this.scene.background = new THREE.Color('#172338');
+    this.scene.fog = new THREE.FogExp2('#172338', 0.0021);
     this.scene.add(this.monitorCssObj);
 
     this.pmremGenerator = new THREE.PMREMGenerator(this.renderer);
@@ -369,7 +502,7 @@ export class PCBuilderEngine {
     }
     this.pmremGenerator.dispose();
 
-    this.camera = new THREE.PerspectiveCamera(42, width / height, 0.1, 80);
+    this.camera = new THREE.PerspectiveCamera(42, width / height, 0.1, 720);
     this.camera.position.set(0.2, 3.0, 9.2);
 
     this.controls = new OrbitControls(this.camera, this.renderer.domElement);
@@ -438,6 +571,33 @@ export class PCBuilderEngine {
     this.buildChassis();
     this.buildSlotHitboxes();
     this.scene.add(this.cablesGroup);
+    this.scene.add(this.workshopItemsGroup);
+    this.scene.add(this.heldItemGroup);
+
+    const ghostGeo = new THREE.BoxGeometry(1, 1, 1);
+    this.placementGhostBox = new THREE.LineSegments(
+      new THREE.EdgesGeometry(ghostGeo),
+      new THREE.LineBasicMaterial({
+        color: 0x38bdf8,
+        transparent: true,
+        opacity: 0.9,
+      }),
+    );
+    this.placementGhostFill = new THREE.Mesh(
+      ghostGeo,
+      new THREE.MeshBasicMaterial({
+        color: 0x38bdf8,
+        transparent: true,
+        opacity: 0.16,
+        depthWrite: false,
+      }),
+    );
+    this.placementGhostGroup.add(this.placementGhostFill);
+    this.placementGhostGroup.add(this.placementGhostBox);
+    this.placementGhostGroup.visible = false;
+    this.scene.add(this.placementGhostGroup);
+
+    this.freeRoamRaycaster.layers.enableAll();
 
     if (initialBuild) {
       this.syncBuild(initialBuild);
@@ -449,6 +609,7 @@ export class PCBuilderEngine {
     }
 
     this.raycaster.layers.set(1);
+    this.cableRaycaster.layers.set(2);
 
     if (!this.isSoftwareGl) {
       try {
@@ -485,7 +646,7 @@ export class PCBuilderEngine {
       roughness: 0.82,
       metalness: 0.08,
     });
-    const floor = new THREE.Mesh(new THREE.PlaneGeometry(34, 28), floorMat);
+    const floor = new THREE.Mesh(new THREE.PlaneGeometry(30, 24.6), floorMat);
     floor.rotation.x = -Math.PI / 2;
     floor.position.set(-1.5, floorY, 4.5);
     floor.receiveShadow = true;
@@ -521,10 +682,92 @@ export class PCBuilderEngine {
     backWall.position.set(-1.5, floorY + 7.8, -7.8);
     workshopGroup.add(backWall);
 
-    // Front wall behind camera (z = 16.8)
-    const frontWall = new THREE.Mesh(new THREE.BoxGeometry(32, 15.6, 0.3), wallMat);
-    frontWall.position.set(-1.5, floorY + 7.8, 16.8);
-    workshopGroup.add(frontWall);
+    // Front wall split around the Walk-Through Town Doorway (x = 4.3..8.7, y = floorY..floorY + 11.0, z = 16.8)
+    const frontWallLeft = new THREE.Mesh(new THREE.BoxGeometry(20.9, 15.6, 0.3), wallMat);
+    frontWallLeft.position.set(-6.15, floorY + 7.8, 16.8);
+    workshopGroup.add(frontWallLeft);
+
+    const frontWallRight = new THREE.Mesh(new THREE.BoxGeometry(5.1, 15.6, 0.3), wallMat);
+    frontWallRight.position.set(11.25, floorY + 7.8, 16.8);
+    workshopGroup.add(frontWallRight);
+
+    const frontWallLintel = new THREE.Mesh(new THREE.BoxGeometry(4.4, 4.6, 0.3), wallMat);
+    frontWallLintel.position.set(6.5, floorY + 13.3, 16.8);
+    workshopGroup.add(frontWallLintel);
+
+    // Door Frame & Interactive Hinged Town Door (human-scale clearance for 7.3-unit eye height)
+    for (const jx of [4.32, 8.68]) {
+      const jamb = new THREE.Mesh(new THREE.BoxGeometry(0.18, 11.05, 0.44), trimMetalMat);
+      jamb.position.set(jx, floorY + 5.52, 16.8);
+      workshopGroup.add(jamb);
+    }
+    const headerBar = new THREE.Mesh(new THREE.BoxGeometry(4.56, 0.24, 0.46), trimMetalMat);
+    headerBar.position.set(6.5, floorY + 11.05, 16.8);
+    workshopGroup.add(headerBar);
+
+    const exitBannerTex = createSignBannerTexture(
+      'TOWN & PARK',
+      'OPEN DOOR TO EXPLORE',
+      '#34d399',
+      this.maxAnisotropy,
+    );
+    this.disposableTextures.push(exitBannerTex);
+    const exitBanner = new THREE.Mesh(
+      new THREE.PlaneGeometry(4.2, 1.05),
+      new THREE.MeshBasicMaterial({ map: exitBannerTex }),
+    );
+    exitBanner.position.set(6.5, floorY + 11.95, 16.6);
+    exitBanner.rotation.y = Math.PI;
+    workshopGroup.add(exitBanner);
+
+    this.doorPivotGroup = new THREE.Group();
+    this.doorPivotGroup.position.set(4.38, floorY, 16.8);
+    const doorPanelMat = new THREE.MeshStandardMaterial({
+      color: 0x1e293b,
+      roughness: 0.42,
+      metalness: 0.65,
+    });
+    const doorLeaf = new THREE.Mesh(new THREE.BoxGeometry(4.24, 10.88, 0.16), doorPanelMat);
+    doorLeaf.position.set(2.12, 5.44, 0);
+    this.doorPivotGroup.add(doorLeaf);
+
+    const doorGlass = new THREE.Mesh(
+      new THREE.BoxGeometry(2.8, 4.6, 0.18),
+      new THREE.MeshStandardMaterial({
+        color: 0x38bdf8,
+        emissive: new THREE.Color('#0ea5e9'),
+        emissiveIntensity: 0.18,
+        transparent: true,
+        opacity: 0.42,
+        roughness: 0.12,
+        metalness: 0.8,
+      }),
+    );
+    doorGlass.position.set(2.12, 7.25, 0);
+    this.doorPivotGroup.add(doorGlass);
+
+    const pushBarMat = new THREE.MeshStandardMaterial({
+      color: 0xe2e8f0,
+      roughness: 0.28,
+      metalness: 0.85,
+    });
+    const insidePushBar = new THREE.Mesh(new THREE.BoxGeometry(3.0, 0.22, 0.14), pushBarMat);
+    insidePushBar.position.set(2.12, 4.65, -0.12);
+    this.doorPivotGroup.add(insidePushBar);
+
+    const outsideHandle = new THREE.Mesh(new THREE.BoxGeometry(0.18, 1.3, 0.14), pushBarMat);
+    outsideHandle.position.set(3.84, 4.95, 0.12);
+    this.doorPivotGroup.add(outsideHandle);
+
+    const doorHit = new THREE.Mesh(
+      new THREE.BoxGeometry(4.36, 10.94, 1.1),
+      new THREE.MeshBasicMaterial({ visible: false }),
+    );
+    doorHit.position.set(2.12, 5.47, 0);
+    doorHit.userData.isWorkshopDoor = true;
+    this.doorPivotGroup.add(doorHit);
+    this.doorHitMesh = doorHit;
+    workshopGroup.add(this.doorPivotGroup);
 
     // Left & Right workshop walls
     const leftWall = new THREE.Mesh(new THREE.BoxGeometry(0.3, 15.6, 25), wallMat);
@@ -686,7 +929,93 @@ export class PCBuilderEngine {
     usbBody.rotation.y = 0.4;
     workshopGroup.add(usbBody);
 
-    // 5. Left Parts Storage Rack (x = -12.6, z = -3.8)
+    // Desk Rear-Left Surge Power Strip for AC Mains Cord
+    const surgeStrip = new THREE.Mesh(
+      new THREE.BoxGeometry(1.15, 0.12, 0.38),
+      darkSteelMat,
+    );
+    surgeStrip.position.set(-2.95, 0.06, -1.75);
+    workshopGroup.add(surgeStrip);
+    const surgeSwitch = new THREE.Mesh(
+      new THREE.BoxGeometry(0.14, 0.04, 0.12),
+      amberLedMat,
+    );
+    surgeSwitch.position.set(-2.52, 0.13, -1.75);
+    workshopGroup.add(surgeSwitch);
+
+    // 3D Samsung Galaxy S26 Ultra on a sleek anodized desk charging dock beside the mouse
+    this.deskPhoneStandGroup.position.set(-2.12, 0.0, 1.56);
+    this.deskPhoneStandGroup.rotation.y = 0.24;
+    const dockBase = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.24, 0.27, 0.04, 24),
+      trimMetalMat,
+    );
+    dockBase.position.y = 0.02;
+    dockBase.castShadow = true;
+    dockBase.receiveShadow = true;
+    this.deskPhoneStandGroup.add(dockBase);
+
+    const dockBackSupport = new THREE.Mesh(
+      new THREE.BoxGeometry(0.22, 0.36, 0.045),
+      darkSteelMat,
+    );
+    dockBackSupport.position.set(0, 0.2, -0.05);
+    dockBackSupport.rotation.x = -0.34;
+    this.deskPhoneStandGroup.add(dockBackSupport);
+
+    this.deskPhoneModel = buildSamsungS26UltraModel(
+      this.maxAnisotropy,
+      'violet',
+      () => this.requestWake(4),
+    );
+    this.deskPhoneModel.group.scale.setScalar(0.21);
+    this.deskPhoneModel.group.position.set(0, 0.37, 0.02);
+    this.deskPhoneModel.group.rotation.x = -0.34;
+    this.deskPhoneStandGroup.add(this.deskPhoneModel.group);
+
+    const deskPhoneHit = new THREE.Mesh(
+      new THREE.BoxGeometry(0.46, 0.78, 0.36),
+      new THREE.MeshBasicMaterial({ visible: false }),
+    );
+    deskPhoneHit.position.set(0, 0.38, 0.02);
+    deskPhoneHit.layers.set(1);
+    deskPhoneHit.userData.isDeskPhone = true;
+    this.deskPhoneStandGroup.add(deskPhoneHit);
+    this.slotHitList.push(deskPhoneHit);
+    workshopGroup.add(this.deskPhoneStandGroup);
+
+    const addSurfacePlane = (
+      w: number,
+      d: number,
+      x: number,
+      y: number,
+      z: number,
+      surfaceKind: 'floor' | 'desk' | 'shelf' | 'cart' | 'trash' | 'buyback',
+      surfaceName: string,
+      rotY = 0,
+    ) => {
+      const plane = new THREE.Mesh(
+        new THREE.PlaneGeometry(w, d),
+        new THREE.MeshBasicMaterial({ visible: false, side: THREE.DoubleSide }),
+      );
+      plane.rotation.order = 'YXZ';
+      plane.rotation.y = rotY;
+      plane.rotation.x = -Math.PI / 2;
+      plane.position.set(x, y, z);
+      plane.userData.surfaceKind = surfaceKind;
+      plane.userData.surfaceName = surfaceName;
+      this.scene.add(plane);
+      this.surfaceHitList.push(plane);
+    };
+
+    // Floor placement surfaces (workshop interior + expanded outdoor town/park)
+    addSurfacePlane(30, 24.6, -1.5, floorY + 0.004, 4.5, 'floor', 'Workshop Floor');
+    addSurfacePlane(278, 244, 0, floorY + 0.02, 106, 'floor', 'Town & Park Ground');
+
+    // Workbench desk placement surface (y = 0.002)
+    addSurfacePlane(14.5, 6.3, -1.6, 0.004, 0.35, 'desk', 'Workbench Desk');
+
+    // 5. Left Parts Storage Rack (x = -12.6, z = -3.6) - shelves 0, 1, 2 open for player parts & boxes!
     const rackGroup = new THREE.Group();
     rackGroup.position.set(-12.6, floorY, -3.6);
     const postGeo = new THREE.BoxGeometry(0.16, 7.6, 0.16);
@@ -701,30 +1030,55 @@ export class PCBuilderEngine {
       rackGroup.add(post);
     }
     const shelfGeo = new THREE.BoxGeometry(3.55, 0.1, 2.15);
-    const boxColors = [0x14213d, 0x16a34a, 0xd97706, 0xe2e8f0, 0x334155];
+    const boxColors = [0x14213d, 0x16a34a, 0xd97706];
     for (let s = 0; s < 4; s++) {
       const sy = 0.4 + s * 2.1;
       const shelf = new THREE.Mesh(shelfGeo, trimMetalMat);
       shelf.position.set(0, sy, 0);
       rackGroup.add(shelf);
 
-      // Retail hardware boxes on shelves
-      for (let b = 0; b < 3; b++) {
-        const box = new THREE.Mesh(
-          new THREE.BoxGeometry(0.85, 0.95, 1.1),
-          new THREE.MeshStandardMaterial({
-            color: boxColors[(s * 3 + b) % boxColors.length],
-            roughness: 0.5,
-            metalness: 0.15,
-          }),
+      if (s < 3) {
+        addSurfacePlane(
+          3.3,
+          1.9,
+          -12.6,
+          floorY + sy + 0.055,
+          -3.6,
+          'shelf',
+          `Parts Shelf Tier ${s + 1}`,
         );
-        box.position.set(-1.05 + b * 1.02, sy + 0.52, 0);
-        rackGroup.add(box);
+      } else {
+        // Keep decorative stock only on the top shelf
+        for (let b = 0; b < 3; b++) {
+          const box = new THREE.Mesh(
+            new THREE.BoxGeometry(0.85, 0.95, 1.1),
+            new THREE.MeshStandardMaterial({
+              color: boxColors[b % boxColors.length],
+              roughness: 0.5,
+              metalness: 0.15,
+            }),
+          );
+          box.position.set(-1.05 + b * 1.02, sy + 0.52, 0);
+          rackGroup.add(box);
+        }
       }
     }
+    const shelfBannerTex = createSignBannerTexture(
+      'PARTS SHELVES',
+      'STORE BOXES & REMOVED PARTS',
+      '#38bdf8',
+      this.maxAnisotropy,
+    );
+    this.disposableTextures.push(shelfBannerTex);
+    const shelfSign = new THREE.Mesh(
+      new THREE.PlaneGeometry(2.8, 0.72),
+      new THREE.MeshBasicMaterial({ map: shelfBannerTex }),
+    );
+    shelfSign.position.set(0, 7.25, 1.05);
+    rackGroup.add(shelfSign);
     workshopGroup.add(rackGroup);
 
-    // 6. Right Burn-In & Diagnostics Cart (x = 9.2, z = -2.4)
+    // 6. Right Burn-In & Diagnostics Cart + Buyback / Sell Tray (x = 9.2, z = -2.4)
     const cartGroup = new THREE.Group();
     cartGroup.position.set(9.2, floorY, -2.4);
     cartGroup.rotation.y = -0.35;
@@ -758,29 +1112,145 @@ export class PCBuilderEngine {
 
     // Diagnostic oscilloscope & test monitor on cart
     const diagScreen = new THREE.Mesh(
-      new THREE.BoxGeometry(1.55, 1.05, 0.12),
+      new THREE.BoxGeometry(1.45, 0.95, 0.12),
       darkSteelMat,
     );
-    diagScreen.position.set(-0.4, 4.45, -0.25);
+    diagScreen.position.set(-0.65, 4.4, -0.35);
     cartGroup.add(diagScreen);
 
     const diagGlow = new THREE.Mesh(
-      new THREE.PlaneGeometry(1.38, 0.84),
+      new THREE.PlaneGeometry(1.28, 0.76),
       cyanLedMat,
     );
-    diagGlow.position.set(-0.4, 4.45, -0.18);
+    diagGlow.position.set(-0.65, 4.4, -0.28);
     cartGroup.add(diagGlow);
 
-    const psuTester = new THREE.Mesh(
-      new THREE.BoxGeometry(0.95, 0.62, 0.85),
-      trimMetalMat,
+    // Buyback / Sell Parts Drop Tray on right half of cart
+    const buybackTray = new THREE.Mesh(
+      new THREE.BoxGeometry(1.26, 0.08, 1.24),
+      new THREE.MeshStandardMaterial({
+        color: 0x0f3b2e,
+        roughness: 0.45,
+        metalness: 0.3,
+      }),
     );
-    psuTester.position.set(0.9, 4.0, 0.15);
-    cartGroup.add(psuTester);
+    buybackTray.position.set(0.76, 3.73, 0.25);
+    cartGroup.add(buybackTray);
+
+    const buybackRim = new THREE.Mesh(
+      new THREE.BoxGeometry(1.32, 0.03, 1.3),
+      new THREE.MeshBasicMaterial({ color: 0x10b981 }),
+    );
+    buybackRim.position.set(0.76, 3.7, 0.25);
+    cartGroup.add(buybackRim);
+
+    const buybackTex = createSignBannerTexture(
+      'SELL PARTS',
+      'DROP LOOSE PARTS (75%)',
+      '#10b981',
+      this.maxAnisotropy,
+    );
+    this.disposableTextures.push(buybackTex);
+    const buybackSign = new THREE.Mesh(
+      new THREE.PlaneGeometry(1.38, 0.46),
+      new THREE.MeshBasicMaterial({ map: buybackTex }),
+    );
+    buybackSign.position.set(0.76, 4.18, -0.35);
+    cartGroup.add(buybackSign);
 
     workshopGroup.add(cartGroup);
 
-    // 7. Garage Bay Door Outline on Front Wall (behind player)
+    // Surface plane on top of Buyback Tray (rotated cart coords mapped to world)
+    const cosCart = Math.cos(-0.35);
+    const sinCart = Math.sin(-0.35);
+    const trayWorldX = 9.2 + 0.76 * cosCart + 0.25 * sinCart;
+    const trayWorldZ = -2.4 - 0.76 * sinCart + 0.25 * cosCart;
+    addSurfacePlane(
+      1.3,
+      1.3,
+      trayWorldX,
+      floorY + 3.78,
+      trayWorldZ,
+      'buyback',
+      'Parts Buyback Tray (75%)',
+      -0.35,
+    );
+    addSurfacePlane(
+      1.5,
+      1.9,
+      BUYBACK_TRAY_POS.x - 0.7,
+      floorY + 3.7,
+      BUYBACK_TRAY_POS.z,
+      'cart',
+      'Diagnostics Cart',
+      -0.35,
+    );
+
+    // 7. Trash Bin for Empty Boxes (x = -9.9, z = 1.85)
+    const trashGroup = new THREE.Group();
+    trashGroup.position.copy(TRASH_BIN_POS);
+    const binWallMat = new THREE.MeshStandardMaterial({
+      color: 0x1e293b,
+      roughness: 0.6,
+      metalness: 0.35,
+    });
+    const binInnerMat = new THREE.MeshStandardMaterial({
+      color: 0x090d14,
+      roughness: 0.9,
+    });
+    const binBottom = new THREE.Mesh(
+      new THREE.BoxGeometry(1.16, 0.1, 1.16),
+      binWallMat,
+    );
+    binBottom.position.y = 0.05;
+    trashGroup.add(binBottom);
+    const binRimMat = new THREE.MeshBasicMaterial({ color: 0xf59e0b });
+    const binRim = new THREE.Mesh(
+      new THREE.BoxGeometry(1.22, 0.06, 1.22),
+      binRimMat,
+    );
+    binRim.position.y = 1.29;
+    trashGroup.add(binRim);
+    const binCav = new THREE.Mesh(
+      new THREE.BoxGeometry(1.02, 1.24, 1.02),
+      binInnerMat,
+    );
+    binCav.position.y = 0.68;
+    trashGroup.add(binCav);
+    const binOuter = new THREE.Mesh(
+      new THREE.BoxGeometry(1.18, 1.26, 1.18),
+      binWallMat,
+    );
+    binOuter.position.y = 0.63;
+    trashGroup.add(binOuter);
+
+    const trashTex = createSignBannerTexture(
+      'TRASH BIN',
+      'DROP EMPTY BOXES HERE',
+      '#f59e0b',
+      this.maxAnisotropy,
+    );
+    this.disposableTextures.push(trashTex);
+    const trashSign = new THREE.Mesh(
+      new THREE.PlaneGeometry(1.15, 0.42),
+      new THREE.MeshBasicMaterial({ map: trashTex, side: THREE.DoubleSide }),
+    );
+    trashSign.position.set(0, 1.62, 0);
+    trashSign.rotation.y = Math.PI / 4;
+    trashGroup.add(trashSign);
+    workshopGroup.add(trashGroup);
+
+    addSurfacePlane(
+      1.3,
+      1.3,
+      TRASH_BIN_POS.x,
+      floorY + 1.35,
+      TRASH_BIN_POS.z,
+      'trash',
+      'Trash Bin',
+    );
+
+    // 8. Workshop Delivery Bay Door + Drop Mat (z = 13.8..16.65)
     const bayFrame = new THREE.Mesh(
       new THREE.BoxGeometry(9.6, 8.6, 0.18),
       darkSteelMat,
@@ -788,7 +1258,60 @@ export class PCBuilderEngine {
     bayFrame.position.set(-1.5, floorY + 4.3, 16.65);
     workshopGroup.add(bayFrame);
 
+    // Doorbell chime light beside door
+    const bellBox = new THREE.Mesh(
+      new THREE.BoxGeometry(0.24, 0.42, 0.14),
+      trimMetalMat,
+    );
+    bellBox.position.set(3.65, floorY + 4.1, 16.55);
+    workshopGroup.add(bellBox);
+    const bellBtn = new THREE.Mesh(
+      new THREE.BoxGeometry(0.12, 0.12, 0.08),
+      amberLedMat,
+    );
+    bellBtn.position.set(3.65, floorY + 4.1, 16.47);
+    workshopGroup.add(bellBtn);
+
+    // Glowing DELIVERY BAY header sign above door
+    const delivBannerTex = createSignBannerTexture(
+      'DELIVERY BAY',
+      'PARTS ORDERS ARRIVE HERE',
+      '#ff9f1c',
+      this.maxAnisotropy,
+    );
+    this.disposableTextures.push(delivBannerTex);
+    const delivBanner = new THREE.Mesh(
+      new THREE.PlaneGeometry(5.6, 1.55),
+      new THREE.MeshBasicMaterial({ map: delivBannerTex }),
+    );
+    delivBanner.position.set(-1.5, floorY + 9.6, 16.52);
+    delivBanner.rotation.y = Math.PI;
+    workshopGroup.add(delivBanner);
+
+    // Floor delivery mat inside door
+    const delivMatBorder = new THREE.Mesh(
+      new THREE.BoxGeometry(DELIVERY_DOOR_ZONE.width + 0.24, 0.02, DELIVERY_DOOR_ZONE.depth + 0.24),
+      new THREE.MeshBasicMaterial({ color: 0xd97706 }),
+    );
+    delivMatBorder.position.set(DELIVERY_DOOR_ZONE.x, floorY + 0.008, DELIVERY_DOOR_ZONE.z);
+    workshopGroup.add(delivMatBorder);
+
+    const delivMatInner = new THREE.Mesh(
+      new THREE.BoxGeometry(DELIVERY_DOOR_ZONE.width, 0.025, DELIVERY_DOOR_ZONE.depth),
+      darkSteelMat,
+    );
+    delivMatInner.position.set(DELIVERY_DOOR_ZONE.x, floorY + 0.011, DELIVERY_DOOR_ZONE.z);
+    workshopGroup.add(delivMatInner);
+
     this.scene.add(workshopGroup);
+
+    // Detailed Town & Town Park outside the workshop front door
+    const townEnv = buildTownAndParkEnvironment(floorY, this.maxAnisotropy);
+    this.townColliders = townEnv.colliders;
+    this.fountainWaterMesh = townEnv.fountainWaterMesh;
+    this.pondWaterMesh = townEnv.pondWaterMesh;
+    this.disposableTextures.push(...townEnv.textures);
+    this.scene.add(townEnv.group);
 
     // ESD Anti-static Workbench Mat covering both Tower and Peripherals (flush at y = 0)
     const matTex = createWorkbenchMatTexture(this.maxAnisotropy);
@@ -1145,25 +1668,173 @@ export class PCBuilderEngine {
       }
     }
 
-    const monPart =
-      build.monitor?.slot === 'monitor'
-        ? (build.monitor as MonitorPart)
-        : undefined;
-    if (monPart) {
-      const screenW = monPart.ultrawide ? 3.15 : 2.38;
-      const screenH = monPart.ultrawide ? 1.34 : 1.38;
-      const pixW = monPart.ultrawide ? 860 : 720;
-      const pixH = Math.round(pixW * (screenH / screenW));
-      this.monitorPortalEl.style.width = `${pixW}px`;
-      this.monitorPortalEl.style.height = `${pixH}px`;
-      const scale = screenW / pixW;
-      this.monitorCssObj.scale.set(scale, scale, scale);
-    }
+    this.updateMonitorPortalSize();
 
     this.rebuildCables(build);
     this.updateSlotIndicators(build);
     this.shadowsDirty = true;
     this.requestWake(24);
+  }
+
+  public setCables(cables: CableConnections) {
+    this.cableState = { ...cables };
+    if (
+      this.selectedPlugCableId &&
+      this.cableState[this.selectedPlugCableId]
+    ) {
+      this.selectedPlugCableId = null;
+    }
+    this.rebuildCables(this.currentBuild);
+    this.requestWake(6);
+  }
+
+  public setCableWiringMode(
+    enabled: boolean,
+    selectedPlug: CableId | null = this.selectedPlugCableId,
+  ) {
+    this.cableWiringMode = enabled;
+    this.selectedPlugCableId = selectedPlug;
+    this.rebuildCables(this.currentBuild);
+    this.requestWake(6);
+  }
+
+  public setSelectedCablePlug(cableId: CableId | null) {
+    this.selectedPlugCableId = cableId;
+    this.rebuildCables(this.currentBuild);
+    this.requestWake(6);
+  }
+
+  private getCableGeometryDef(
+    cableId: CableId,
+    build: InstalledBuild,
+  ): {
+    plugPos: THREE.Vector3;
+    portPos: THREE.Vector3;
+    curvePoints: THREE.Vector3[];
+    radius: number;
+    addGpuComb?: THREE.Vector3;
+  } {
+    const gpuPart = build.gpu as GpuPart | undefined;
+    const plugX = gpuPart
+      ? gpuPart.lengthTier === 'compact'
+        ? -0.42
+        : gpuPart.lengthTier === 'standard'
+        ? -0.05
+        : 0.25
+      : -0.05;
+    const plugZ = gpuPart?.lengthTier === 'flagship' ? 0.46 : 0.3;
+
+    switch (cableId) {
+      case 'psu-mains':
+        return {
+          plugPos: new THREE.Vector3(-2.62, 0.14, -1.35),
+          portPos: new THREE.Vector3(-2.12, 0.52, -0.05),
+          curvePoints: [
+            new THREE.Vector3(-2.95, 0.14, -1.75),
+            new THREE.Vector3(-2.78, 0.12, -1.1),
+            new THREE.Vector3(-2.5, 0.28, -0.45),
+            new THREE.Vector3(-2.12, 0.52, -0.05),
+          ],
+          radius: 0.036,
+        };
+      case 'atx-24pin':
+        return {
+          plugPos: new THREE.Vector3(0.84, 1.38, 0.15),
+          portPos: new THREE.Vector3(0.44, 3.0, -0.46),
+          curvePoints: [
+            new THREE.Vector3(0.84, 2.95, -0.62),
+            new THREE.Vector3(0.75, 2.98, -0.35),
+            new THREE.Vector3(0.55, 3.0, -0.34),
+            new THREE.Vector3(0.44, 3.0, -0.46),
+          ],
+          radius: 0.048,
+        };
+      case 'eps-cpu':
+        return {
+          plugPos: new THREE.Vector3(-1.48, 3.85, 0.12),
+          portPos: new THREE.Vector3(-1.28, 4.02, -0.48),
+          curvePoints: [
+            new THREE.Vector3(-1.45, 4.25, -0.62),
+            new THREE.Vector3(-1.42, 4.18, -0.4),
+            new THREE.Vector3(-1.28, 4.02, -0.48),
+          ],
+          radius: 0.032,
+        };
+      case 'pcie-gpu':
+        return {
+          plugPos: new THREE.Vector3(plugX * 0.65 + 0.08, 1.24, 0.36),
+          portPos: new THREE.Vector3(plugX, 2.15, plugZ),
+          curvePoints: [
+            new THREE.Vector3(plugX * 0.65 + 0.08, 1.05, 0.14),
+            new THREE.Vector3(plugX + 0.08, 1.48, plugZ + 0.14),
+            new THREE.Vector3(plugX + 0.04, 1.98, plugZ + 0.16),
+            new THREE.Vector3(plugX, 2.15, plugZ),
+          ],
+          radius: 0.038,
+          addGpuComb: new THREE.Vector3(plugX + 0.06, 1.68, plugZ + 0.15),
+        };
+      case 'drive-data':
+        return {
+          plugPos: new THREE.Vector3(-0.18, 1.68, -0.14),
+          portPos: new THREE.Vector3(-0.78, 2.52, -0.42),
+          curvePoints: [
+            new THREE.Vector3(0.18, 1.78, -0.56),
+            new THREE.Vector3(-0.12, 2.02, -0.42),
+            new THREE.Vector3(-0.48, 2.34, -0.42),
+            new THREE.Vector3(-0.78, 2.52, -0.42),
+          ],
+          radius: 0.022,
+        };
+      case 'displayport':
+        return {
+          plugPos: new THREE.Vector3(-3.65, 0.16, -0.72),
+          portPos: new THREE.Vector3(-4.62, 1.35, -0.5),
+          curvePoints: [
+            new THREE.Vector3(-2.16, 2.02, -0.3),
+            new THREE.Vector3(-2.55, 0.14, -0.82),
+            new THREE.Vector3(-3.65, 0.04, -0.92),
+            new THREE.Vector3(-4.62, 0.15, -0.78),
+            new THREE.Vector3(-4.62, 1.35, -0.5),
+          ],
+          radius: 0.025,
+        };
+      case 'usb-keyboard':
+        return {
+          plugPos: new THREE.Vector3(-3.3, 0.12, 0.25),
+          portPos: new THREE.Vector3(-2.15, 3.05, -0.52),
+          curvePoints: [
+            new THREE.Vector3(-4.15, 0.05, 0.92),
+            new THREE.Vector3(-3.2, 0.05, 0.15),
+            new THREE.Vector3(-2.5, 0.9, -0.55),
+            new THREE.Vector3(-2.15, 3.05, -0.52),
+          ],
+          radius: 0.018,
+        };
+      case 'usb-mouse':
+        return {
+          plugPos: new THREE.Vector3(-2.65, 0.12, 0.45),
+          portPos: new THREE.Vector3(-2.15, 2.75, -0.52),
+          curvePoints: [
+            new THREE.Vector3(-3.0, 0.05, 0.86),
+            new THREE.Vector3(-2.55, 0.06, 0.35),
+            new THREE.Vector3(-2.38, 0.85, -0.48),
+            new THREE.Vector3(-2.15, 2.75, -0.52),
+          ],
+          radius: 0.016,
+        };
+      case 'lan-ethernet':
+        return {
+          plugPos: new THREE.Vector3(1.9, 0.12, -1.55),
+          portPos: new THREE.Vector3(-2.15, 2.5, -0.55),
+          curvePoints: [
+            new THREE.Vector3(2.35, 0.09, -1.72),
+            new THREE.Vector3(1.3, 0.05, -1.95),
+            new THREE.Vector3(-0.95, 0.06, -1.75),
+            new THREE.Vector3(-2.15, 2.5, -0.55),
+          ],
+          radius: 0.02,
+        };
+    }
   }
 
   private rebuildCables(build: InstalledBuild) {
@@ -1172,80 +1843,179 @@ export class PCBuilderEngine {
       this.disposeObject3D(child);
       this.cablesGroup.remove(child);
     }
+    this.cableHitList = [];
+    if (this.isTitleShowcase) return;
 
-    if (build.psu && build.motherboard) {
-      // Braided 24-Pin ATX Cable from tray grommet to motherboard 24-pin header
-      const atxCurve = new THREE.CatmullRomCurve3([
-        new THREE.Vector3(0.84, 2.95, -0.62),
-        new THREE.Vector3(0.75, 2.98, -0.35),
-        new THREE.Vector3(0.55, 3.0, -0.34),
-        new THREE.Vector3(0.44, 3.0, -0.46),
-      ]);
-      const atxTube = new THREE.Mesh(
-        new THREE.TubeGeometry(atxCurve, 14, 0.048, 7, false),
-        this.sharedCableMat,
-      );
-      this.cablesGroup.add(atxTube);
+    for (const spec of CABLE_SPECS) {
+      const slotsReady = spec.requiredSlots.every((s) => Boolean(build[s]));
+      if (!slotsReady) continue;
 
-      // 8-pin EPS CPU power cable at top-left
-      const epsCurve = new THREE.CatmullRomCurve3([
-        new THREE.Vector3(-1.45, 4.25, -0.62),
-        new THREE.Vector3(-1.42, 4.18, -0.4),
-        new THREE.Vector3(-1.28, 4.02, -0.48),
-      ]);
-      const epsTube = new THREE.Mesh(
-        new THREE.TubeGeometry(epsCurve, 10, 0.032, 6, false),
-        this.sharedCableMat,
-      );
-      this.cablesGroup.add(epsTube);
-    }
+      const def = this.getCableGeometryDef(spec.id, build);
+      const isConnected = this.cableState[spec.id];
+      const isSelectedPlug = this.selectedPlugCableId === spec.id;
+      const isHoveredPlug =
+        this.hoveredCableHit?.kind === 'plug' &&
+        this.hoveredCableHit.cableId === spec.id;
+      const isHoveredPort =
+        this.hoveredCableHit?.kind === 'port' &&
+        this.hoveredCableHit.cableId === spec.id;
 
-    if (build.psu && build.motherboard && build.gpu) {
-      const gpuPart = build.gpu as GpuPart;
-      const plugX =
-        gpuPart.lengthTier === 'compact'
-          ? -0.42
-          : gpuPart.lengthTier === 'standard'
-          ? -0.05
-          : 0.25;
-      const plugZ = gpuPart.lengthTier === 'flagship' ? 0.46 : 0.3;
+      if (isConnected) {
+        const curve = new THREE.CatmullRomCurve3(def.curvePoints);
+        const tube = new THREE.Mesh(
+          new THREE.TubeGeometry(curve, 16, def.radius, 7, false),
+          this.sharedCableMat,
+        );
+        this.cablesGroup.add(tube);
 
-      // GPU 12VHPWR / PCIe power cable sweeping from shroud grommet to exact GPU edge
-      const gpuCurve = new THREE.CatmullRomCurve3([
-        new THREE.Vector3(plugX * 0.65 + 0.08, 1.05, 0.14),
-        new THREE.Vector3(plugX + 0.08, 1.48, plugZ + 0.14),
-        new THREE.Vector3(plugX + 0.04, 1.98, plugZ + 0.16),
-        new THREE.Vector3(plugX, 2.15, plugZ),
-      ]);
-      const gpuTube = new THREE.Mesh(
-        new THREE.TubeGeometry(gpuCurve, 14, 0.038, 7, false),
-        this.sharedCableMat,
-      );
-      this.cablesGroup.add(gpuTube);
+        if (def.addGpuComb) {
+          const comb = new THREE.Mesh(
+            new THREE.BoxGeometry(0.11, 0.05, 0.09),
+            this.sharedCombMat,
+          );
+          comb.position.copy(def.addGpuComb);
+          this.cablesGroup.add(comb);
+        }
 
-      // Sleek aluminum cable comb accent
-      const comb = new THREE.Mesh(
-        new THREE.BoxGeometry(0.11, 0.05, 0.09),
-        this.sharedCombMat,
-      );
-      comb.position.set(plugX + 0.06, 1.68, plugZ + 0.15);
-      this.cablesGroup.add(comb);
-    }
+        // Seated plug head + port hit target (clickable in Cable Mode to unplug)
+        const seatedHead = new THREE.Mesh(
+          new THREE.BoxGeometry(0.16, 0.14, 0.16),
+          new THREE.MeshStandardMaterial({
+            color: isHoveredPort ? 0xf43f5e : new THREE.Color(spec.colorHex),
+            roughness: 0.4,
+            metalness: 0.4,
+            emissive: new THREE.Color(isHoveredPort ? '#f43f5e' : '#000000'),
+            emissiveIntensity: isHoveredPort ? 0.6 : 0,
+          }),
+        );
+        seatedHead.position.copy(def.portPos);
+        this.cablesGroup.add(seatedHead);
 
-    if (build.gpu && build.monitor) {
-      // DisplayPort cable from PC rear GPU I/O to Monitor back hub
-      const dpCurve = new THREE.CatmullRomCurve3([
-        new THREE.Vector3(-2.16, 2.02, -0.3),
-        new THREE.Vector3(-2.55, 0.14, -0.82),
-        new THREE.Vector3(-3.65, 0.04, -0.92),
-        new THREE.Vector3(-4.62, 0.15, -0.78),
-        new THREE.Vector3(-4.62, 1.35, -0.5),
-      ]);
-      const dpTube = new THREE.Mesh(
-        new THREE.TubeGeometry(dpCurve, 18, 0.024, 6, false),
-        this.sharedCableMat,
-      );
-      this.cablesGroup.add(dpTube);
+        const portHit = new THREE.Mesh(
+          new THREE.SphereGeometry(0.28, 10, 8),
+          new THREE.MeshBasicMaterial({ visible: false }),
+        );
+        portHit.position.copy(def.portPos);
+        portHit.layers.set(2);
+        portHit.userData.cableHit = { kind: 'port', cableId: spec.id };
+        this.cablesGroup.add(portHit);
+        this.cableHitList.push(portHit);
+      } else {
+        // Unplugged cable: render clickable 3D dangling plug + highlighted matching port!
+        const plugGroup = new THREE.Group();
+        plugGroup.position.copy(def.plugPos);
+
+        const plugMat = new THREE.MeshStandardMaterial({
+          color: isSelectedPlug ? 0xf59e0b : new THREE.Color(spec.colorHex),
+          roughness: 0.35,
+          metalness: 0.45,
+          emissive: new THREE.Color(
+            isSelectedPlug ? '#f59e0b' : isHoveredPlug ? '#38bdf8' : spec.colorHex,
+          ),
+          emissiveIntensity: isSelectedPlug ? 0.95 : isHoveredPlug ? 0.75 : 0.35,
+        });
+        const plugBody = new THREE.Mesh(
+          new THREE.BoxGeometry(0.19, 0.14, 0.22),
+          plugMat,
+        );
+        plugGroup.add(plugBody);
+
+        const pins = new THREE.Mesh(
+          new THREE.BoxGeometry(0.11, 0.07, 0.08),
+          new THREE.MeshStandardMaterial({
+            color: 0xfacc15,
+            roughness: 0.25,
+            metalness: 0.9,
+          }),
+        );
+        pins.position.set(0, 0, -0.14);
+        plugGroup.add(pins);
+
+        const plugRing = new THREE.Mesh(
+          new THREE.TorusGeometry(0.22, 0.022, 8, 24),
+          new THREE.MeshBasicMaterial({
+            color: isSelectedPlug ? 0xf59e0b : 0xfbbf24,
+            transparent: true,
+            opacity: isSelectedPlug ? 0.95 : this.cableWiringMode ? 0.8 : 0.55,
+          }),
+        );
+        plugRing.rotation.x = Math.PI / 2;
+        plugGroup.add(plugRing);
+
+        // Short trailing loose pigtail toward origin
+        const originPt = def.curvePoints[0];
+        const midPt = originPt.clone().lerp(def.plugPos, 0.55);
+        midPt.y = Math.min(midPt.y, def.plugPos.y) - 0.04;
+        const looseCurve = new THREE.CatmullRomCurve3([
+          originPt,
+          midPt,
+          def.plugPos,
+        ]);
+        const looseTube = new THREE.Mesh(
+          new THREE.TubeGeometry(looseCurve, 10, def.radius * 0.9, 6, false),
+          this.sharedCableMat,
+        );
+        this.cablesGroup.add(looseTube);
+
+        const plugHit = new THREE.Mesh(
+          new THREE.SphereGeometry(0.32, 10, 8),
+          new THREE.MeshBasicMaterial({ visible: false }),
+        );
+        plugHit.layers.set(2);
+        plugHit.userData.cableHit = { kind: 'plug', cableId: spec.id };
+        plugGroup.add(plugHit);
+        this.cableHitList.push(plugHit);
+        this.cablesGroup.add(plugGroup);
+
+        // Matching Port Socket Target
+        const portColor = isSelectedPlug
+          ? 0x22d3ee
+          : isHoveredPort
+          ? 0x34d399
+          : 0x94a3b8;
+        const portRing = new THREE.Mesh(
+          new THREE.TorusGeometry(
+            isSelectedPlug ? 0.26 : 0.16,
+            isSelectedPlug ? 0.032 : 0.02,
+            8,
+            24,
+          ),
+          new THREE.MeshBasicMaterial({
+            color: portColor,
+            transparent: true,
+            opacity: isSelectedPlug
+              ? 0.95
+              : this.cableWiringMode
+              ? 0.72
+              : 0.35,
+          }),
+        );
+        portRing.position.copy(def.portPos);
+        this.cablesGroup.add(portRing);
+
+        if (isSelectedPlug) {
+          const portCore = new THREE.Mesh(
+            new THREE.SphereGeometry(0.1, 10, 8),
+            new THREE.MeshBasicMaterial({
+              color: 0x22d3ee,
+              transparent: true,
+              opacity: 0.85,
+            }),
+          );
+          portCore.position.copy(def.portPos);
+          this.cablesGroup.add(portCore);
+        }
+
+        const portHit = new THREE.Mesh(
+          new THREE.SphereGeometry(0.34, 10, 8),
+          new THREE.MeshBasicMaterial({ visible: false }),
+        );
+        portHit.position.copy(def.portPos);
+        portHit.layers.set(2);
+        portHit.userData.cableHit = { kind: 'port', cableId: spec.id };
+        this.cablesGroup.add(portHit);
+        this.cableHitList.push(portHit);
+      }
     }
   }
 
@@ -1255,6 +2025,11 @@ export class PCBuilderEngine {
   }
 
   public updateSlotIndicators(build: InstalledBuild) {
+    const heldLoosePart =
+      this.heldItem?.kind === 'loose-part'
+        ? HARDWARE_CATALOG.find((p) => p.id === this.heldItem?.partId)
+        : undefined;
+
     for (let i = 0; i < SLOT_KEYS.length; i++) {
       const slotId = SLOT_KEYS[i];
       const outline = this.slotOutlines[slotId];
@@ -1263,13 +2038,23 @@ export class PCBuilderEngine {
       const isInstalled = Boolean(build[slotId]);
       const isSelected = this.activeSlot === slotId;
       const isHovered = this.hoveredSlot === slotId;
+      const isHeldTarget =
+        this.navigationMode === 'freeroam' &&
+        heldLoosePart?.slot === slotId;
 
       if (this.isTitleShowcase) {
         outline.visible = false;
         continue;
       }
 
-      if (isInstalled && !isSelected && !isHovered) {
+      if (isHeldTarget) {
+        const compat = heldLoosePart
+          ? canInstallPart(build, heldLoosePart)
+          : { ok: false };
+        outline.visible = true;
+        mat.color.set(compat.ok ? '#10b981' : '#f43f5e');
+        mat.opacity = 0.92;
+      } else if (isInstalled && !isSelected && !isHovered) {
         outline.visible = false;
       } else {
         outline.visible = true;
@@ -1335,10 +2120,13 @@ export class PCBuilderEngine {
   public setTitleShowcase(isTitle: boolean) {
     const wasTitle = this.isTitleShowcase;
     this.isTitleShowcase = isTitle;
+    this.workshopItemsGroup.visible = !isTitle;
     if (isTitle) {
       this.navigationMode = 'build';
       this.controls.enabled = false;
       this.hoveredSlot = null;
+      this.heldItemGroup.visible = false;
+      this.placementGhostGroup.visible = false;
       this.renderer.domElement.style.cursor = 'default';
     } else {
       this.controls.enabled = this.navigationMode === 'build';
@@ -1347,8 +2135,22 @@ export class PCBuilderEngine {
         this.focusCamera('setup');
       }
     }
+    this.rebuildCables(this.currentBuild);
     this.updateSlotIndicators(this.currentBuild);
     this.requestWake(12);
+  }
+
+  public setWorkshopRenderPaused(paused: boolean) {
+    if (this.workshopRenderPaused === paused) return;
+    this.workshopRenderPaused = paused;
+    if (paused) {
+      this.loopRunning = false;
+      cancelAnimationFrame(this.frameId);
+      clearTimeout(this.frameId);
+    } else {
+      this.clock.getDelta();
+      this.requestWake(8);
+    }
   }
 
   public setNavigationMode(
@@ -1363,7 +2165,10 @@ export class PCBuilderEngine {
     }
 
     this.navigationMode = mode;
-    this.freeRoamDragging = false;
+    this.lookPointerId = null;
+    this.isCrouching = false;
+    this.jumpOffsetY = 0;
+    this.velY = 0;
     this.moveKeys.forward = false;
     this.moveKeys.backward = false;
     this.moveKeys.left = false;
@@ -1394,14 +2199,573 @@ export class PCBuilderEngine {
       }
       _eulerScratch.set(this.freeRoamPitch, this.freeRoamYaw, 0, 'YXZ');
       this.camera.quaternion.setFromEuler(_eulerScratch);
-      this.renderer.domElement.style.cursor = 'grab';
+      this.renderer.domElement.style.cursor = 'crosshair';
+      this.heldItemGroup.visible = Boolean(this.heldItem);
+      this.updateSlotIndicators(this.currentBuild);
+      this.evaluateFreeRoamInteraction(true);
     } else {
       this.camera.up.set(0, 1, 0);
       this.controls.enabled = !this.isTitleShowcase;
+      this.heldItemGroup.visible = false;
+      this.placementGhostGroup.visible = false;
       this.renderer.domElement.style.cursor = 'grab';
+      this.updateSlotIndicators(this.currentBuild);
       this.focusCamera(returnPreset);
     }
     this.requestWake(24);
+  }
+
+  public triggerJump() {
+    if (this.navigationMode !== 'freeroam') return;
+    if (this.jumpOffsetY <= 0.02) {
+      this.isCrouching = false;
+      this.velY = 9.8;
+      this.jumpOffsetY = 0.04;
+      this.evaluateFreeRoamInteraction(true);
+      this.requestWake(20);
+    }
+  }
+
+  public toggleCrouch() {
+    if (this.navigationMode !== 'freeroam') return;
+    this.isCrouching = !this.isCrouching;
+    this.evaluateFreeRoamInteraction(true);
+    this.requestWake(12);
+  }
+
+  public rotateHeldItem() {
+    if (this.navigationMode !== 'freeroam' || !this.heldItem) return;
+    this.heldRotationY = (this.heldRotationY + Math.PI / 4) % (Math.PI * 2);
+    this.evaluateFreeRoamInteraction(true);
+    this.requestWake(6);
+  }
+
+  public syncWorkshopItems(
+    items: WorkshopItemRecord[],
+    held: WorkshopItemRecord | null,
+  ) {
+    this.workshopItems = items;
+    const desiredIds = new Set(items.map((i) => i.id));
+
+    // Remove stale item meshes
+    for (const [id, grp] of this.workshopItemGroups.entries()) {
+      if (!desiredIds.has(id)) {
+        this.disposeObject3D(grp);
+        this.workshopItemsGroup.remove(grp);
+        this.workshopItemGroups.delete(id);
+      }
+    }
+
+    this.workshopItemHitList = [];
+
+    for (const item of items) {
+      const part = HARDWARE_CATALOG.find((p) => p.id === item.partId);
+      if (!part) continue;
+
+      let grp = this.workshopItemGroups.get(item.id);
+      const itemSig = `${item.kind}_${item.partId}`;
+      if (grp && grp.userData.itemSig !== itemSig) {
+        this.disposeObject3D(grp);
+        this.workshopItemsGroup.remove(grp);
+        grp = undefined;
+      }
+
+      if (!grp) {
+        grp = new THREE.Group();
+        grp.userData.itemSig = itemSig;
+        grp.userData.itemId = item.id;
+
+        if (item.kind === 'loose-part') {
+          const built = buildHardwareModel(
+            part,
+            this.maxAnisotropy,
+            this.activeRgbHex,
+          );
+          built.group.position.y = getLoosePartBaseOffsetY(part);
+          if (part.slot === 'motherboard' || part.slot === 'ssd') {
+            built.group.rotation.x = -Math.PI / 2;
+            built.group.position.y = 0.08;
+          }
+          grp.add(built.group);
+
+          const [bw, bh, bd] = getBoxDimensionsForPart(part);
+          const hit = new THREE.Mesh(
+            new THREE.BoxGeometry(
+              Math.max(0.55, bw * 0.9),
+              Math.max(0.45, bh * 0.85),
+              Math.max(0.55, bd * 0.9),
+            ),
+            new THREE.MeshBasicMaterial({ visible: false }),
+          );
+          hit.position.y = Math.max(0.22, bh * 0.42);
+          hit.userData.workshopItemId = item.id;
+          grp.add(hit);
+        } else {
+          const boxMesh = buildDeliveryBoxMesh(
+            part,
+            item.kind === 'box-sealed',
+            this.maxAnisotropy,
+          );
+          grp.add(boxMesh);
+
+          const [bw, bh, bd] = getBoxDimensionsForPart(part);
+          const hit = new THREE.Mesh(
+            new THREE.BoxGeometry(bw + 0.08, bh + 0.08, bd + 0.08),
+            new THREE.MeshBasicMaterial({ visible: false }),
+          );
+          hit.position.y = bh / 2;
+          hit.userData.workshopItemId = item.id;
+          grp.add(hit);
+        }
+
+        this.workshopItemsGroup.add(grp);
+        this.workshopItemGroups.set(item.id, grp);
+      }
+
+      grp.position.set(item.position[0], item.position[1], item.position[2]);
+      grp.rotation.set(0, item.rotationY, 0);
+
+      const hitChild = grp.children.find(
+        (c) => c instanceof THREE.Mesh && c.userData.workshopItemId,
+      ) as THREE.Mesh | undefined;
+      if (hitChild) {
+        this.workshopItemHitList.push(hitChild);
+      }
+    }
+
+    // Sync held viewmodel group
+    const prevHeldSig = this.heldItem
+      ? `${this.heldItem.id}_${this.heldItem.kind}`
+      : '';
+    const nextHeldSig = held ? `${held.id}_${held.kind}` : '';
+    this.heldItem = held;
+
+    if (prevHeldSig !== nextHeldSig) {
+      while (this.heldItemGroup.children.length > 0) {
+        const c = this.heldItemGroup.children[0];
+        this.disposeObject3D(c);
+        this.heldItemGroup.remove(c);
+      }
+
+      if (held) {
+        const part = HARDWARE_CATALOG.find((p) => p.id === held.partId);
+        if (part) {
+          this.heldRotationY = held.rotationY;
+          if (held.kind === 'loose-part') {
+            const built = buildHardwareModel(
+              part,
+              this.maxAnisotropy,
+              this.activeRgbHex,
+            );
+            built.group.scale.setScalar(0.55);
+            this.heldItemGroup.add(built.group);
+          } else {
+            const boxMesh = buildDeliveryBoxMesh(
+              part,
+              held.kind === 'box-sealed',
+              this.maxAnisotropy,
+            );
+            boxMesh.scale.setScalar(0.55);
+            const [, bh] = getBoxDimensionsForPart(part);
+            boxMesh.position.y = -(bh * 0.55) / 2;
+            this.heldItemGroup.add(boxMesh);
+          }
+        }
+      }
+    }
+
+    this.heldItemGroup.visible =
+      this.navigationMode === 'freeroam' &&
+      !this.isTitleShowcase &&
+      Boolean(held);
+
+    this.updateSlotIndicators(this.currentBuild);
+    this.evaluateFreeRoamInteraction(true);
+    this.shadowsDirty = true;
+    this.requestWake(6);
+  }
+
+  public toggleWorkshopDoor() {
+    this.doorOpenTarget = !this.doorOpenTarget;
+    this.evaluateFreeRoamInteraction(true);
+    this.requestWake(28);
+  }
+
+  public performPickUp() {
+    if (this.navigationMode !== 'freeroam') return;
+    this.evaluateFreeRoamInteraction(true);
+    if (!this.heldItem) {
+      if (this.resolvedInteraction.targetItemId) {
+        this.callbacks.onFreeRoamPickUpItem?.(
+          this.resolvedInteraction.targetItemId,
+        );
+        return;
+      }
+      if (this.resolvedInteraction.targetInstalledSlot) {
+        this.callbacks.onFreeRoamPickUpInstalled?.(
+          this.resolvedInteraction.targetInstalledSlot,
+        );
+        return;
+      }
+    }
+    if (this.resolvedInteraction.targetDoor) {
+      this.toggleWorkshopDoor();
+    }
+  }
+
+  public performDrop() {
+    if (this.navigationMode !== 'freeroam' || !this.heldItem) return;
+    this.evaluateFreeRoamInteraction(true);
+    const { dropMode, dropSlot, dropPos } = this.resolvedInteraction;
+    if (dropMode === 'install' && dropSlot) {
+      this.callbacks.onFreeRoamInstallHeld?.(dropSlot);
+    } else if (dropMode === 'trash') {
+      this.callbacks.onFreeRoamTrashHeld?.();
+    } else if (dropMode === 'sell') {
+      this.callbacks.onFreeRoamSellHeld?.();
+    } else if (dropMode === 'world') {
+      this.callbacks.onFreeRoamDropAt?.(dropPos, this.heldRotationY);
+    }
+  }
+
+  public performOpen() {
+    if (this.navigationMode !== 'freeroam') return;
+    this.evaluateFreeRoamInteraction(true);
+    if (this.heldItem?.kind === 'box-sealed') {
+      const dropPos: [number, number, number] =
+        this.resolvedInteraction.dropMode === 'world'
+          ? this.resolvedInteraction.dropPos
+          : [
+              this.camera.position.x - Math.sin(this.freeRoamYaw) * 1.6,
+              WORKSHOP_FLOOR_Y,
+              this.camera.position.z - Math.cos(this.freeRoamYaw) * 1.6,
+            ];
+      this.callbacks.onFreeRoamOpenBox?.(
+        null,
+        dropPos,
+        this.heldRotationY,
+      );
+      return;
+    }
+
+    if (!this.heldItem && this.resolvedInteraction.targetOpenBoxId) {
+      const target = this.workshopItems.find(
+        (i) => i.id === this.resolvedInteraction.targetOpenBoxId,
+      );
+      if (target) {
+        this.callbacks.onFreeRoamOpenBox?.(
+          target.id,
+          target.position,
+          target.rotationY,
+        );
+      }
+    }
+  }
+
+  private evaluateFreeRoamInteraction(forceEmit = false) {
+    if (this.navigationMode !== 'freeroam' || this.isTitleShowcase) {
+      if (this.placementGhostGroup.visible) {
+        this.placementGhostGroup.visible = false;
+      }
+      return;
+    }
+
+    const now = performance.now();
+    if (!forceEmit && now - this.lastActionEvalTs < 75) return;
+    this.lastActionEvalTs = now;
+
+    this.freeRoamRaycaster.setFromCamera(this.centerNdc, this.camera);
+    this.freeRoamRaycaster.far = 11.5;
+
+    let targetItemId: string | null = null;
+    let targetInstalledSlot: SlotId | null = null;
+    let targetOpenBoxId: string | null = null;
+    let targetDoor = false;
+    let dropMode: 'world' | 'install' | 'trash' | 'sell' | null = null;
+    let dropSlot: SlotId | null = null;
+    let dropPos: [number, number, number] = [0, WORKSHOP_FLOOR_Y, 0];
+    let dropSize: [number, number, number] = [1, 0.5, 1];
+    let ghostValid = false;
+    let targetPrompt: string | null = null;
+    let pickUpLabel = 'Pick Up';
+    let dropLabel = 'Drop';
+    let openLabel = 'Open Box';
+    const doorLabel = this.doorOpenTarget ? 'Close Door' : 'Open Door';
+
+    const doorHits = this.doorHitMesh
+      ? this.freeRoamRaycaster.intersectObject(this.doorHitMesh, false)
+      : [];
+    if (doorHits.length > 0 && doorHits[0].distance <= 11.0) {
+      targetDoor = true;
+    }
+
+    const heldPart = this.heldItem
+      ? HARDWARE_CATALOG.find((p) => p.id === this.heldItem?.partId)
+      : undefined;
+
+    if (!this.heldItem) {
+      this.placementGhostGroup.visible = false;
+
+      // 1. Check workshop boxes / loose parts
+      const itemHits = this.freeRoamRaycaster.intersectObjects(
+        this.workshopItemHitList,
+        false,
+      );
+      if (itemHits.length > 0) {
+        const hitId = itemHits[0].object.userData.workshopItemId as string;
+        const item = this.workshopItems.find((i) => i.id === hitId);
+        const part = item
+          ? HARDWARE_CATALOG.find((p) => p.id === item.partId)
+          : undefined;
+        if (item && part) {
+          targetItemId = item.id;
+          if (item.kind === 'box-sealed') {
+            targetPrompt = `Sealed Box: ${part.brand} ${part.name}`;
+            pickUpLabel = 'Carry Box';
+            targetOpenBoxId = item.id;
+            openLabel = 'Open Box';
+          } else if (item.kind === 'box-empty') {
+            targetPrompt = `Empty Box (${part.name})`;
+            pickUpLabel = 'Grab Empty Box';
+          } else {
+            targetPrompt = `Loose Part: ${part.brand} ${part.name}`;
+            pickUpLabel = 'Grab Part';
+          }
+        }
+      } else {
+        // 2. Check installed PC parts or desk phone dock in Free Roam
+        const slotHits = this.freeRoamRaycaster.intersectObjects(
+          this.slotHitList,
+          false,
+        );
+        if (slotHits.length > 0) {
+          if (slotHits[0].object.userData.isDeskPhone) {
+            targetPrompt = 'Galaxy S26 Ultra Dock (Click in Build Mode to Open)';
+          } else {
+            const slotId = slotHits[0].object.userData.slotId as SlotId;
+            const part = slotId ? this.currentBuild[slotId] : undefined;
+            if (part) {
+              targetInstalledSlot = slotId;
+              targetPrompt = `PC Installed: ${part.brand} ${part.name}`;
+              pickUpLabel = `Remove ${part.slot.toUpperCase()}`;
+            }
+          }
+        }
+      }
+
+      if (!targetPrompt && targetDoor) {
+        targetPrompt = this.doorOpenTarget
+          ? 'Shop Door (Open) — Walk Out to Town & Park'
+          : 'Shop Door (Closed) — Press E or Tap Open Door';
+      }
+    } else if (heldPart) {
+      // Holding an item! Check Trash Bin, Buyback Tray, PC Slot (if loose-part), or Stack / Surface
+      const boxDims = getBoxDimensionsForPart(heldPart);
+      dropSize =
+        this.heldItem.kind === 'loose-part'
+          ? [
+              Math.max(0.45, boxDims[0] * 0.72),
+              Math.max(0.28, boxDims[1] * 0.65),
+              Math.max(0.45, boxDims[2] * 0.72),
+            ]
+          : boxDims;
+
+      // Priority A: Empty Box near Trash Bin
+      const trashHit = this.freeRoamRaycaster.intersectObjects(
+        this.surfaceHitList.filter((m) => m.userData.surfaceKind === 'trash'),
+        false,
+      );
+      if (this.heldItem.kind === 'box-empty' && trashHit.length > 0) {
+        dropMode = 'trash';
+        dropLabel = 'Trash Box';
+        targetPrompt = 'Workshop Trash Bin — Discard Empty Box';
+        ghostValid = false;
+      } else if (this.heldItem.kind === 'loose-part') {
+        // Priority B: Buyback Sell Tray on Cart
+        const buybackHit = this.freeRoamRaycaster.intersectObjects(
+          this.surfaceHitList.filter(
+            (m) => m.userData.surfaceKind === 'buyback',
+          ),
+          false,
+        );
+        if (buybackHit.length > 0) {
+          const sellVal = Math.round(heldPart.price * 0.75);
+          dropMode = 'sell';
+          dropLabel = `Sell +$${sellVal}`;
+          targetPrompt = `Buyback Tray — Sell ${heldPart.name} for $${sellVal}`;
+          ghostValid = false;
+        } else {
+          // Priority C: Matching PC Slot!
+          const slotHits = this.freeRoamRaycaster.intersectObjects(
+            this.slotHitList,
+            false,
+          );
+          const matchedHit = slotHits.find(
+            (h) => h.object.userData.slotId === heldPart.slot,
+          );
+          if (matchedHit) {
+            const compat = canInstallPart(this.currentBuild, heldPart);
+            if (compat.ok) {
+              dropMode = 'install';
+              dropSlot = heldPart.slot;
+              dropLabel = `Install ${heldPart.slot.toUpperCase()}`;
+              targetPrompt = `Highlighted PC Slot Ready — Install ${heldPart.name}`;
+            } else {
+              targetPrompt = compat.reason ?? 'Required parent part missing';
+            }
+          }
+        }
+      }
+
+      // Priority D: Stack on another workshop box OR place on floor/desk/shelves
+      if (!dropMode) {
+        const stackHits = this.freeRoamRaycaster.intersectObjects(
+          this.workshopItemHitList,
+          false,
+        );
+        const topBoxHit = stackHits.find((h) => {
+          const item = this.workshopItems.find(
+            (i) => i.id === h.object.userData.workshopItemId,
+          );
+          return item && (item.kind === 'box-sealed' || item.kind === 'box-empty');
+        });
+
+        if (topBoxHit) {
+          const baseItem = this.workshopItems.find(
+            (i) => i.id === topBoxHit.object.userData.workshopItemId,
+          )!;
+          const basePart = HARDWARE_CATALOG.find(
+            (p) => p.id === baseItem.partId,
+          );
+          const baseDims = basePart
+            ? getBoxDimensionsForPart(basePart)
+            : [1, 0.5, 1];
+          dropMode = 'world';
+          dropPos = [
+            baseItem.position[0],
+            Number((baseItem.position[1] + baseDims[1]).toFixed(3)),
+            baseItem.position[2],
+          ];
+          dropLabel = 'Stack Here';
+          ghostValid = true;
+          targetPrompt = targetPrompt ?? `Stack on ${basePart?.name ?? 'Box'}`;
+        } else {
+          const surfHits = this.freeRoamRaycaster.intersectObjects(
+            this.surfaceHitList.filter(
+              (m) =>
+                m.userData.surfaceKind !== 'trash' &&
+                m.userData.surfaceKind !== 'buyback',
+            ),
+            false,
+          );
+          if (surfHits.length > 0) {
+            const pt = surfHits[0].point;
+            const kind = surfHits[0].object.userData.surfaceKind as string;
+            const surfName = surfHits[0].object.userData.surfaceName as string;
+            const placingOutdoors = pt.z > 16.8 || pt.x < -16.8 || pt.x > 13.8;
+            dropMode = 'world';
+            dropPos = [
+              Number(
+                THREE.MathUtils.clamp(
+                  pt.x,
+                  placingOutdoors ? -133.0 : -14.8,
+                  placingOutdoors ? 133.0 : 11.8,
+                ).toFixed(3),
+              ),
+              Number(pt.y.toFixed(3)),
+              Number(
+                THREE.MathUtils.clamp(
+                  pt.z,
+                  placingOutdoors ? -10.5 : -6.2,
+                  placingOutdoors ? 222.0 : 14.8,
+                ).toFixed(3),
+              ),
+            ];
+            dropLabel =
+              kind === 'shelf'
+                ? 'Place on Shelf'
+                : kind === 'desk'
+                ? 'Place on Desk'
+                : 'Drop Here';
+            ghostValid = true;
+            targetPrompt = targetPrompt ?? surfName;
+          }
+        }
+      }
+
+      if (this.heldItem.kind === 'box-sealed') {
+        openLabel = 'Unbox Part';
+      }
+
+      if (ghostValid) {
+        this.placementGhostGroup.visible = true;
+        this.placementGhostGroup.position.set(
+          dropPos[0],
+          dropPos[1] + dropSize[1] / 2,
+          dropPos[2],
+        );
+        this.placementGhostGroup.rotation.set(0, this.heldRotationY, 0);
+        this.placementGhostGroup.scale.set(
+          dropSize[0],
+          dropSize[1],
+          dropSize[2],
+        );
+      } else {
+        this.placementGhostGroup.visible = false;
+      }
+    }
+
+    this.resolvedInteraction = {
+      targetItemId,
+      targetInstalledSlot,
+      targetOpenBoxId,
+      targetDoor,
+      dropMode,
+      dropSlot,
+      dropPos,
+      dropSize,
+      ghostValid,
+    };
+
+    const nextAction: FreeRoamActionState = {
+      holdingKind: this.heldItem?.kind ?? null,
+      holdingPartId: this.heldItem?.partId ?? null,
+      holdingLabel: heldPart
+        ? `${
+            this.heldItem?.kind === 'box-sealed'
+              ? 'Sealed Box: '
+              : this.heldItem?.kind === 'box-empty'
+              ? 'Empty Box: '
+              : 'Part: '
+          }${heldPart.name}`
+        : null,
+      targetPrompt,
+      canPickUp: Boolean(targetItemId || targetInstalledSlot),
+      pickUpLabel,
+      canDrop: Boolean(this.heldItem && dropMode),
+      dropLabel,
+      canOpen: Boolean(
+        this.heldItem?.kind === 'box-sealed' || targetOpenBoxId,
+      ),
+      openLabel,
+      canToggleDoor: targetDoor,
+      doorLabel,
+      isOutdoors:
+        this.camera.position.z > 16.8 ||
+        this.camera.position.x < -16.8 ||
+        this.camera.position.x > 13.8,
+      canRotate: Boolean(this.heldItem),
+      canJump: true,
+      canCrouch: true,
+      isCrouching: this.isCrouching,
+    };
+
+    const sig = JSON.stringify(nextAction);
+    if (forceEmit || sig !== this.lastActionSig) {
+      this.lastActionSig = sig;
+      this.currentFreeRoamAction = nextAction;
+      this.callbacks.onFreeRoamActionChange?.(nextAction);
+    }
   }
 
   public setFreeRoamInput(forward: number, strafe: number) {
@@ -1433,6 +2797,15 @@ export class PCBuilderEngine {
     return this.monitorPortalEl;
   }
 
+  public captureCanvasDataUrl(): string {
+    try {
+      this.renderer.render(this.scene, this.camera);
+      return this.renderer.domElement.toDataURL('image/jpeg', 0.88);
+    } catch {
+      return '';
+    }
+  }
+
   public setMonitorOverlayActive(active: boolean) {
     this.monitorOverlayActive = active;
     if (!active) {
@@ -1442,28 +2815,73 @@ export class PCBuilderEngine {
     this.requestWake(6);
   }
 
+  public setDeskPhoneAppearance(finish: PhoneFinishId, wallpaper: string) {
+    if (!this.deskPhoneModel) return;
+    this.deskPhoneModel.setFinish(finish);
+    this.deskPhoneModel.setWallpaperVariant(
+      wallpaper === 's26-obsidian' || wallpaper === 'obsidian'
+        ? 'obsidian'
+        : 'violet',
+    );
+    this.requestWake(4);
+  }
+
+  public setMonitorUiScale(scale: 'normal' | 'large' | 'xlarge') {
+    if (this.monitorUiScale === scale) return;
+    this.monitorUiScale = scale;
+    this.monitorPortalEl.dataset.uiScale = scale;
+    this.updateMonitorPortalSize();
+    this.requestWake(6);
+  }
+
+  private updateMonitorPortalSize() {
+    const monPart =
+      this.currentBuild.monitor?.slot === 'monitor'
+        ? (this.currentBuild.monitor as MonitorPart)
+        : undefined;
+    const ultrawide = Boolean(monPart?.ultrawide);
+    const screenW = ultrawide ? 3.15 : 2.38;
+    const screenH = ultrawide ? 1.34 : 1.38;
+    let pixW: number;
+    if (this.monitorUiScale === 'normal') {
+      pixW = ultrawide ? 900 : 720;
+    } else if (this.monitorUiScale === 'xlarge') {
+      pixW = ultrawide ? 528 : 416;
+    } else {
+      pixW = ultrawide ? 632 : 496;
+    }
+    const pixH = Math.round(pixW * (screenH / screenW));
+    this.monitorPortalEl.style.width = `${pixW}px`;
+    this.monitorPortalEl.style.height = `${pixH}px`;
+    const scale = screenW / pixW;
+    this.monitorCssObj.scale.set(scale, scale, scale);
+  }
+
   public focusCamera(preset: CameraPresetId) {
     if (preset === 'monitor') {
       const monPart =
         this.currentBuild.monitor?.slot === 'monitor'
           ? (this.currentBuild.monitor as MonitorPart)
           : undefined;
-      const monW = monPart?.ultrawide ? 3.28 : 2.52;
-      const monH = monPart?.ultrawide ? 1.56 : 1.6;
+      const screenW = monPart?.ultrawide ? 3.15 : 2.38;
+      const screenH = monPart?.ultrawide ? 1.34 : 1.38;
       const vFovRad = THREE.MathUtils.degToRad(this.camera.fov);
       const tanHalfV = Math.tan(vFovRad / 2);
       const tanHalfH = tanHalfV * Math.max(0.75, this.camera.aspect);
-      const distV = monH / 2 / (tanHalfV * 0.85);
-      const distH = monW / 2 / (tanHalfH * 0.9);
+      // Leave ~14% headroom above the monitor for the top HUD bar, while filling ~78% of screen height
+      const distV = screenH / 2 / (tanHalfV * 0.78);
+      const distH = (screenW * 1.05) / 2 / (tanHalfH * 0.94);
       const dist = Math.max(distV, distH, 1.72);
       const rotY = SLOT_MOUNTS.monitor.rotationY ?? 0.22;
       const sinY = Math.sin(rotY);
       const cosY = Math.cos(rotY);
-      const cx = SLOT_MOUNTS.monitor.basePos.x + 0.036 * sinY;
-      const cy = 1.6;
-      const cz = SLOT_MOUNTS.monitor.basePos.z + 0.036 * cosY;
+      const cx = SLOT_MOUNTS.monitor.basePos.x + 0.0365 * sinY;
+      // Offset target slightly above screen center (1.63) so the top bezel clears top HUD controls
+      const cy = 1.63 + 0.095;
+      const cz = SLOT_MOUNTS.monitor.basePos.z + 0.0365 * cosY;
       this.camGoalTarget.set(cx, cy, cz);
-      this.camGoalPos.set(cx + dist * sinY, cy + 0.04, cz + dist * cosY);
+      // Level perpendicular camera avoids perspective keystone distortion on touch targets
+      this.camGoalPos.set(cx + dist * sinY, cy, cz + dist * cosY);
       this.camTransitioning = true;
       this.requestWake(30);
       return;
@@ -1507,7 +2925,7 @@ export class PCBuilderEngine {
     this.moveKeys.sprint = false;
     this.virtualInput.forward = 0;
     this.virtualInput.strafe = 0;
-    this.freeRoamDragging = false;
+    this.lookPointerId = null;
   };
 
   private handleKeyDown = (e: KeyboardEvent) => {
@@ -1536,6 +2954,32 @@ export class PCBuilderEngine {
       case 'ShiftLeft':
       case 'ShiftRight':
         this.moveKeys.sprint = true;
+        break;
+      case 'Space':
+        this.triggerJump();
+        break;
+      case 'KeyC':
+        this.toggleCrouch();
+        break;
+      case 'KeyR':
+        this.rotateHeldItem();
+        break;
+      case 'KeyE':
+        if (this.resolvedInteraction.targetDoor && !this.resolvedInteraction.targetItemId && !this.resolvedInteraction.targetInstalledSlot && this.resolvedInteraction.dropMode !== 'install') {
+          this.toggleWorkshopDoor();
+        } else if (this.heldItem && this.resolvedInteraction.dropMode === 'install') {
+          this.performDrop();
+        } else {
+          this.performPickUp();
+        }
+        break;
+      case 'KeyG':
+      case 'KeyQ':
+        this.performDrop();
+        break;
+      case 'KeyO':
+      case 'KeyU':
+        this.performOpen();
         break;
       default:
         handled = false;
@@ -1608,18 +3052,19 @@ export class PCBuilderEngine {
     if (this.isTitleShowcase) return;
 
     if (this.navigationMode === 'freeroam') {
-      if (this.freeRoamDragging) {
+      if (this.lookPointerId === e.pointerId) {
         const dx = e.clientX - this.freeRoamLastPointer.x;
         const dy = e.clientY - this.freeRoamLastPointer.y;
         this.freeRoamLastPointer.x = e.clientX;
         this.freeRoamLastPointer.y = e.clientY;
-        this.freeRoamYaw -= dx * 0.0042;
+        const sens = e.pointerType === 'touch' ? 0.0056 : 0.0042;
+        this.freeRoamYaw -= dx * sens;
         this.freeRoamPitch = THREE.MathUtils.clamp(
-          this.freeRoamPitch - dy * 0.0038,
-          -1.22,
-          1.22,
+          this.freeRoamPitch - dy * sens,
+          -1.25,
+          1.25,
         );
-        this.requestWake(4);
+        this.requestWake(6);
       }
       return;
     }
@@ -1629,21 +3074,56 @@ export class PCBuilderEngine {
     this.lastPointerMoveTs = now;
 
     this.updatePointerNdc(e);
+    this.cableRaycaster.setFromCamera(this.pointerNdc, this.camera);
+    const cableHits = this.cableRaycaster.intersectObjects(
+      this.cableHitList,
+      false,
+    );
+    const nextCableHit =
+      cableHits.length > 0
+        ? (cableHits[0].object.userData.cableHit as {
+            kind: 'plug' | 'port';
+            cableId: CableId;
+          })
+        : null;
+    const prevCableSig = this.hoveredCableHit
+      ? `${this.hoveredCableHit.kind}_${this.hoveredCableHit.cableId}`
+      : '';
+    const nextCableSig = nextCableHit
+      ? `${nextCableHit.kind}_${nextCableHit.cableId}`
+      : '';
+    if (prevCableSig !== nextCableSig) {
+      this.hoveredCableHit = nextCableHit;
+      this.rebuildCables(this.currentBuild);
+    }
+
     this.raycaster.setFromCamera(this.pointerNdc, this.camera);
     const hits = this.raycaster.intersectObjects(this.slotHitList, false);
 
+    const hitIsPhone = Boolean(
+      !nextCableHit && hits.length > 0 && hits[0].object.userData.isDeskPhone,
+    );
     const nextSlot =
-      hits.length > 0 ? (hits[0].object.userData.slotId as SlotId) : null;
+      !nextCableHit && hits.length > 0 && !hitIsPhone
+        ? (hits[0].object.userData.slotId as SlotId)
+        : null;
+    this.renderer.domElement.style.cursor =
+      nextCableHit || nextSlot || hitIsPhone ? 'pointer' : 'grab';
     if (nextSlot !== this.hoveredSlot) {
       this.hoveredSlot = nextSlot;
-      this.renderer.domElement.style.cursor = nextSlot ? 'pointer' : 'grab';
       this.updateSlotIndicators(this.currentBuild);
       this.callbacks.onHoverSlot(nextSlot);
     }
   };
 
-  private handlePointerLeave = () => {
-    this.freeRoamDragging = false;
+  private handlePointerLeave = (e: PointerEvent) => {
+    if (this.lookPointerId === e.pointerId) {
+      this.lookPointerId = null;
+    }
+    if (this.hoveredCableHit !== null) {
+      this.hoveredCableHit = null;
+      this.rebuildCables(this.currentBuild);
+    }
     if (this.hoveredSlot !== null) {
       this.hoveredSlot = null;
       this.renderer.domElement.style.cursor = this.isTitleShowcase
@@ -1658,17 +3138,34 @@ export class PCBuilderEngine {
     this.pointerDownPos.x = e.clientX;
     this.pointerDownPos.y = e.clientY;
     if (this.navigationMode === 'freeroam' && !this.isTitleShowcase) {
-      this.freeRoamDragging = true;
-      this.freeRoamLastPointer.x = e.clientX;
-      this.freeRoamLastPointer.y = e.clientY;
-      this.renderer.domElement.style.cursor = 'grabbing';
+      if (this.lookPointerId === null) {
+        this.lookPointerId = e.pointerId;
+        this.freeRoamLastPointer.x = e.clientX;
+        this.freeRoamLastPointer.y = e.clientY;
+        this.renderer.domElement.style.cursor = 'grabbing';
+        try {
+          this.renderer.domElement.setPointerCapture(e.pointerId);
+        } catch {
+          // Ignore pointer capture errors
+        }
+      }
     }
   };
 
   private handlePointerUp = (e: PointerEvent) => {
     if (this.navigationMode === 'freeroam') {
-      this.freeRoamDragging = false;
-      this.renderer.domElement.style.cursor = 'grab';
+      if (this.lookPointerId === e.pointerId) {
+        this.lookPointerId = null;
+        this.renderer.domElement.style.cursor = 'grab';
+        try {
+          if (this.renderer.domElement.hasPointerCapture(e.pointerId)) {
+            this.renderer.domElement.releasePointerCapture(e.pointerId);
+          }
+        } catch {
+          // Ignore
+        }
+      }
+      return;
     }
     if (this.isTitleShowcase) return;
     const dx = e.clientX - this.pointerDownPos.x;
@@ -1676,17 +3173,54 @@ export class PCBuilderEngine {
     if (dx * dx + dy * dy > 36) return;
 
     this.updatePointerNdc(e);
+    this.cableRaycaster.setFromCamera(this.pointerNdc, this.camera);
+    const cableHits = this.cableRaycaster.intersectObjects(
+      this.cableHitList,
+      false,
+    );
+    if (cableHits.length > 0) {
+      const hit = cableHits[0].object.userData.cableHit as {
+        kind: 'plug' | 'port';
+        cableId: CableId;
+      };
+      if (hit.kind === 'plug') {
+        const nextSel =
+          this.selectedPlugCableId === hit.cableId ? null : hit.cableId;
+        this.selectedPlugCableId = nextSel;
+        this.rebuildCables(this.currentBuild);
+        this.callbacks.onSelectCablePlug?.(nextSel);
+        this.requestWake(6);
+        return;
+      }
+      if (hit.kind === 'port') {
+        if (!this.cableState[hit.cableId]) {
+          if (this.selectedPlugCableId === hit.cableId) {
+            this.selectedPlugCableId = null;
+            this.callbacks.onConnectCable?.(hit.cableId);
+            return;
+          }
+        } else if (this.cableWiringMode) {
+          this.callbacks.onDisconnectCable?.(hit.cableId);
+          return;
+        }
+      }
+    }
+
     this.raycaster.setFromCamera(this.pointerNdc, this.camera);
     const hits = this.raycaster.intersectObjects(this.slotHitList, false);
 
     if (hits.length > 0) {
+      if (hits[0].object.userData.isDeskPhone) {
+        this.callbacks.onOpenPhone?.();
+        return;
+      }
       const slotId = hits[0].object.userData.slotId as SlotId;
       this.callbacks.onSelectSlot(slotId);
     }
   };
 
   private tick = () => {
-    if (this.disposed || document.hidden) {
+    if (this.disposed || document.hidden || this.workshopRenderPaused) {
       this.loopRunning = false;
       return;
     }
@@ -1718,30 +3252,70 @@ export class PCBuilderEngine {
         (this.moveKeys.left ? 1 : 0) +
         this.virtualInput.strafe;
 
+      const isCurrentlyOutdoors =
+        this.camera.position.z > 16.8 ||
+        this.camera.position.x < -16.8 ||
+        this.camera.position.x > 13.8;
+
       if (Math.abs(fwdInput) > 0.01 || Math.abs(strafeInput) > 0.01) {
-        const speed = (this.moveKeys.sprint ? 11.5 : 7.2) * dt;
+        const speedMul = this.isCrouching
+          ? 0.58
+          : this.moveKeys.sprint
+          ? 1.6
+          : 1.0;
+        const baseSpeed = isCurrentlyOutdoors ? 17.5 : 7.8;
+        const speed = baseSpeed * speedMul * dt;
         const sinY = Math.sin(this.freeRoamYaw);
         const cosY = Math.cos(this.freeRoamYaw);
-        // Forward along camera XZ (-sinY, -cosY); Right (+cosY, -sinY)
         _vec3B.set(
           -sinY * fwdInput + cosY * strafeInput,
           0,
           -cosY * fwdInput - sinY * strafeInput,
         );
-        if (_vec3B.lengthSq() > 1) _vec3B.normalize();
+        const mag = _vec3B.length();
+        if (mag > 1) _vec3B.divideScalar(mag);
         let nx = this.camera.position.x + _vec3B.x * speed;
         let nz = this.camera.position.z + _vec3B.z * speed;
 
-        // Workshop room boundary walls
-        nx = THREE.MathUtils.clamp(nx, -15.2, 12.2);
-        nz = THREE.MathUtils.clamp(nz, -6.5, 15.2);
+        // Solid workshop & outdoor Town/Park boundary walls + enlarged doorway portal
+        const wasOutdoors = isCurrentlyOutdoors;
+        const inDoorwayX = nx >= 4.75 && nx <= 8.25;
+        const doorPassable = this.doorOpenFactor > 0.65 && inDoorwayX;
 
-        // Collide cleanly with Workbench Desk, Left Rack, and Right Cart
-        const obstacles: [number, number, number, number][] = [
-          [-9.4, 6.2, -3.25, 3.85], // Workbench Desk
-          [-14.8, -10.2, -5.2, -1.9], // Parts Shelf
-          [6.9, 11.4, -4.4, -0.35], // Diagnostics Cart
+        if (!wasOutdoors) {
+          nx = THREE.MathUtils.clamp(nx, -15.35, 12.35);
+          nz = doorPassable
+            ? Math.max(-6.55, nz)
+            : THREE.MathUtils.clamp(nz, -6.55, 16.25);
+        } else {
+          nx = THREE.MathUtils.clamp(nx, -135.0, 135.0);
+          nz = THREE.MathUtils.clamp(nz, -12.0, 224.0);
+          if (!doorPassable && nx > 4.2 && nx < 8.8 && nz > 15.8 && nz < 17.55) {
+            nz = 17.55;
+          }
+        }
+
+        if (
+          doorPassable &&
+          ((!wasOutdoors && nz > 16.25) || (wasOutdoors && nx > 4.2 && nx < 8.8 && nz < 17.55 && nz > 16.0))
+        ) {
+          nx = THREE.MathUtils.clamp(nx, 4.75, 8.25);
+        }
+
+        // Solid obstacles: Workshop interior OR Outdoor Town & Park colliders
+        const indoorObstacles: [number, number, number, number][] = [
+          [-9.35, 6.15, -3.25, 3.85],
+          [-14.75, -10.35, -5.05, -2.15],
+          [6.95, 11.35, -4.35, -0.35],
+          [
+            TRASH_BIN_POS.x - 0.95,
+            TRASH_BIN_POS.x + 0.95,
+            TRASH_BIN_POS.z - 0.95,
+            TRASH_BIN_POS.z + 0.95,
+          ],
         ];
+        const stillInsideWorkshop = !wasOutdoors && nz <= 16.8;
+        const obstacles = stillInsideWorkshop ? indoorObstacles : this.townColliders;
         for (let i = 0; i < obstacles.length; i++) {
           const [minX, maxX, minZ, maxZ] = obstacles[i];
           if (nx > minX && nx < maxX && nz > minZ && nz < maxZ) {
@@ -1759,14 +3333,68 @@ export class PCBuilderEngine {
 
         this.camera.position.x = nx;
         this.camera.position.z = nz;
+        needsMoreFrames = true;
+      }
+
+      // Smoothly swing hinged shop door open / closed
+      const doorGoal = this.doorOpenTarget ? 1 : 0;
+      if (Math.abs(this.doorOpenFactor - doorGoal) > 0.002) {
+        this.doorOpenFactor = THREE.MathUtils.damp(
+          this.doorOpenFactor,
+          doorGoal,
+          7.5,
+          dt,
+        );
+        this.doorPivotGroup.rotation.y = -this.doorOpenFactor * Math.PI * 0.56;
+        needsMoreFrames = true;
+      } else {
+        this.doorOpenFactor = doorGoal;
+        this.doorPivotGroup.rotation.y = -this.doorOpenFactor * Math.PI * 0.56;
+      }
+
+      if (this.camera.position.z > 14 && this.fountainWaterMesh && this.pondWaterMesh) {
+        const wave = 0.22 + 0.08 * Math.sin(elapsed * 2.8);
+        (this.fountainWaterMesh.material as THREE.MeshStandardMaterial).emissiveIntensity = wave;
+        (this.pondWaterMesh.material as THREE.MeshStandardMaterial).emissiveIntensity = wave * 0.85;
+        needsMoreFrames = true;
+      }
+
+      // Jump & Crouch vertical motion
+      if (this.jumpOffsetY > 0 || Math.abs(this.velY) > 0.01) {
+        this.velY -= 25 * dt;
+        this.jumpOffsetY += this.velY * dt;
+        if (this.jumpOffsetY <= 0) {
+          this.jumpOffsetY = 0;
+          this.velY = 0;
+        }
+        needsMoreFrames = true;
+      }
+
+      const targetEyeY = (this.isCrouching ? 1.55 : 3.1) + this.jumpOffsetY;
+      if (Math.abs(this.camera.position.y - targetEyeY) > 0.01) {
         this.camera.position.y = THREE.MathUtils.damp(
           this.camera.position.y,
-          3.1,
-          8,
+          targetEyeY,
+          14,
           dt,
         );
         needsMoreFrames = true;
+      } else {
+        this.camera.position.y = targetEyeY;
       }
+
+      // Sync held viewmodel item in front-right of camera
+      if (this.heldItem && this.heldItemGroup.visible) {
+        _vec3A.set(0.56, -0.42, -1.12).applyQuaternion(this.camera.quaternion);
+        this.heldItemGroup.position.copy(this.camera.position).add(_vec3A);
+        this.heldItemGroup.rotation.set(
+          0,
+          this.freeRoamYaw + this.heldRotationY,
+          0,
+        );
+      }
+
+      this.evaluateFreeRoamInteraction(false);
     } else {
       if (this.camTransitioning) {
         this.camera.position.x = THREE.MathUtils.damp(
@@ -1937,7 +3565,7 @@ export class PCBuilderEngine {
     const dutyFactor = this.fanDutyPct / 100;
     const targetFanRpm = this.isTitleShowcase
       ? 5.2
-      : this.poweredOn
+      : this.poweredOn && this.monitorScreenMode !== 'crash'
       ? 4.0 + dutyFactor * 10.5 + this.stressLoad * 11.5
       : 0;
 
@@ -2212,11 +3840,13 @@ export class PCBuilderEngine {
     canvas.removeEventListener('webglcontextlost', this.handleContextLost);
 
     this.controls.dispose();
+    this.deskPhoneModel?.dispose();
     this.sharedCableMat.dispose();
     this.sharedCombMat.dispose();
     this.disposableTextures.forEach((t) => t.dispose());
     this.scene.environment?.dispose();
     clearTextureCache();
+    clearWorkshopPropTextureCache();
     clearFanGeoCache();
     clearSharedMaterialCache();
     this.disposeObject3D(this.scene);

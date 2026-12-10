@@ -12,6 +12,7 @@ import {
   MousePart,
   PsuPart,
   RamPart,
+  RouterPart,
   SsdPart,
 } from '../types/hardware';
 import {
@@ -1117,6 +1118,105 @@ export function buildHardwareModel(
       );
       tailRgb.position.set(0, 0.045, 0.215);
       group.add(tailRgb);
+    }
+
+    return { group, fans, rgbMaterials };
+  }
+
+  if (part.slot === 'router') {
+    const router = part as RouterPart;
+    const bodyMat = new THREE.MeshStandardMaterial({
+      color: new THREE.Color(router.bodyColor),
+      roughness: 0.36,
+      metalness: 0.55,
+    });
+    const trimMat = getSharedStandardMat('dark_heatsink', {
+      color: 0x0f141d,
+      roughness: 0.48,
+      metalness: 0.4,
+    });
+    const ledMat = new THREE.MeshStandardMaterial({
+      color: new THREE.Color(router.accentColor),
+      emissive: new THREE.Color(router.accentColor),
+      emissiveIntensity: 1.4,
+      roughness: 0.25,
+    });
+    rgbMaterials.push(ledMat);
+
+    // Base rubber feet + beveled router chassis
+    const baseFoot = new THREE.Mesh(
+      new THREE.BoxGeometry(0.86, 0.03, 0.52),
+      trimMat,
+    );
+    baseFoot.position.set(0, 0.015, 0);
+    group.add(baseFoot);
+
+    const chassis = new THREE.Mesh(
+      new THREE.BoxGeometry(0.94, 0.14, 0.58),
+      bodyMat,
+    );
+    chassis.position.set(0, 0.1, 0);
+    chassis.castShadow = true;
+    chassis.receiveShadow = true;
+    group.add(chassis);
+
+    // Angled top vent ridge
+    const topRidge = new THREE.Mesh(
+      new THREE.BoxGeometry(0.82, 0.035, 0.44),
+      trimMat,
+    );
+    topRidge.position.set(0, 0.175, -0.02);
+    topRidge.castShadow = true;
+    group.add(topRidge);
+
+    // Front status LED bar + 3 link activity pips
+    const ledStrip = new THREE.Mesh(
+      new THREE.BoxGeometry(0.62, 0.02, 0.02),
+      ledMat,
+    );
+    ledStrip.position.set(0, 0.1, 0.292);
+    group.add(ledStrip);
+
+    // Rear LAN/WAN RJ45 port bank accent
+    const portBank = new THREE.Mesh(
+      new THREE.BoxGeometry(0.46, 0.06, 0.03),
+      trimMat,
+    );
+    portBank.position.set(0, 0.09, -0.295);
+    group.add(portBank);
+
+    // Antennas scaled by router tier (2 for Basic, 4 for Pro/Fiber)
+    const antXs =
+      router.tier === 'slow'
+        ? [-0.34, 0.34]
+        : [-0.39, -0.15, 0.15, 0.39];
+    const antHeight = router.tier === 'fiber' ? 0.54 : router.tier === 'fast' ? 0.44 : 0.34;
+    for (let i = 0; i < antXs.length; i++) {
+      const x = antXs[i];
+      const antenna = new THREE.Mesh(
+        new THREE.BoxGeometry(0.036, antHeight, 0.065),
+        bodyMat,
+      );
+      antenna.position.set(x, 0.14 + antHeight * 0.46, -0.24);
+      antenna.rotation.z = x < 0 ? 0.14 : -0.14;
+      antenna.rotation.x = -0.12;
+      antenna.castShadow = true;
+      group.add(antenna);
+
+      if (router.tier === 'fiber') {
+        const antTip = new THREE.Mesh(
+          new THREE.BoxGeometry(0.038, 0.06, 0.068),
+          ledMat,
+        );
+        antTip.position.set(
+          x + (x < 0 ? -0.03 : 0.03),
+          0.14 + antHeight * 0.9,
+          -0.27,
+        );
+        antTip.rotation.z = antenna.rotation.z;
+        antTip.rotation.x = antenna.rotation.x;
+        group.add(antTip);
+      }
     }
 
     return { group, fans, rgbMaterials };

@@ -1,21 +1,28 @@
 import {
   Activity,
   AlertTriangle,
+  Check,
   CheckCircle2,
+  Coins,
+  Copy,
   Cpu,
   Fan,
   Flame,
+  Gamepad2,
   HardDrive,
   Info,
   Palette,
   Play,
   Plus,
+  RefreshCw,
+  ShieldAlert,
   Square,
   Thermometer,
   Trash2,
   Zap,
 } from 'lucide-react';
 import { ReactNode, useEffect, useState } from 'react';
+import { soundEngine } from '../../audio/synth';
 import { FAN_CURVE_PRESETS, RGB_PRESETS } from '../../data/catalog';
 import {
   BiosSettings,
@@ -24,7 +31,9 @@ import {
   CpuPart,
   DiskPartition,
   FanCurveMode,
+  ForgePlayGameId,
   GpuPart,
+  GraphicsQualityPreset,
   InstalledBuild,
   MonitorPart,
   MotherboardPart,
@@ -38,15 +47,18 @@ import {
 } from '../../types/hardware';
 import { computeFanDutyAtTemp } from '../../utils/simulation';
 import { ForgeMarkApp } from './ForgeMarkApp';
+import { ForgePlayApp } from './ForgePlayApp';
 
 export type SharedAppId =
   | 'sysinfo'
   | 'forgemark'
+  | 'forgeplay'
   | 'hwmonitor'
   | 'stress'
   | 'diskmgr'
   | 'rgb'
-  | 'fans';
+  | 'fans'
+  | 'miner';
 
 export interface SharedAppContext {
   os: OsId;
@@ -57,6 +69,10 @@ export interface SharedAppContext {
   rgbPreset: RgbPresetId;
   rgbEffect: RgbEffectId;
   stressLoad: number;
+  driveConnected?: boolean;
+  internetConnected?: boolean;
+  downloadSpeedMbps?: number;
+  isFullscreenGameActive?: boolean;
   onUpdateBios: (updater: (prev: BiosSettings) => BiosSettings) => void;
   onUpdateSoftware: (
     updater: (prev: SystemSoftwareState) => SystemSoftwareState,
@@ -65,6 +81,12 @@ export interface SharedAppContext {
   onChangeRgbEffect: (eff: RgbEffectId) => void;
   onTriggerCrash: (reason: string) => void;
   onStressLoadChange: (load: number) => void;
+  onLaunchFullscreenGame?: (
+    gameId: ForgePlayGameId,
+    quality: GraphicsQualityPreset,
+  ) => void;
+  onGamingLoadChange?: (load: number) => void;
+  onUnlockAchievement?: (id: string) => void;
 }
 
 function Sparkline({
@@ -175,36 +197,36 @@ function HardwareMonitorApp({
   const psu = build.psu?.slot === 'psu' ? (build.psu as PsuPart) : undefined;
 
   return (
-    <div className="p-4 space-y-3 text-xs">
-      <div className="flex items-center justify-between">
+    <div className="p-4 space-y-3 text-sm">
+      <div className="flex flex-wrap items-center justify-between gap-2">
         <span className="font-semibold text-white flex items-center gap-1.5">
           <Activity className="w-4 h-4 text-emerald-400" />
           <span>Live Hardware Telemetry</span>
         </span>
-        <span className="font-mono-tabular text-[11px] text-slate-400">
+        <span className="font-mono-tabular text-xs text-slate-400">
           {stressLoad > 0 ? 'STRESS LOAD ACTIVE' : 'LIVE POLLING 650ms'}
         </span>
       </div>
 
-      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-        <div className="p-2.5 bg-[#121928] border border-white/10 rounded space-y-1.5">
-          <div className="flex justify-between font-mono-tabular">
+      <div className="grid grid-cols-1 @sm:grid-cols-2 gap-3">
+        <div className="p-3 bg-[#121928] border border-white/10 rounded-lg space-y-1.5">
+          <div className="flex justify-between font-mono-tabular text-xs">
             <span className="text-slate-300">CPU Temp</span>
             <span className="text-amber-400 font-bold">{latest.cpuTemp}°C</span>
           </div>
           <Sparkline values={samples.map((s) => s.cpuTemp)} max={105} color="#f59e0b" />
         </div>
 
-        <div className="p-2.5 bg-[#121928] border border-white/10 rounded space-y-1.5">
-          <div className="flex justify-between font-mono-tabular">
+        <div className="p-3 bg-[#121928] border border-white/10 rounded-lg space-y-1.5">
+          <div className="flex justify-between font-mono-tabular text-xs">
             <span className="text-slate-300">GPU Temp</span>
             <span className="text-sky-400 font-bold">{latest.gpuTemp}°C</span>
           </div>
           <Sparkline values={samples.map((s) => s.gpuTemp)} max={100} color="#38bdf8" />
         </div>
 
-        <div className="p-2.5 bg-[#121928] border border-white/10 rounded space-y-1.5">
-          <div className="flex justify-between font-mono-tabular">
+        <div className="p-3 bg-[#121928] border border-white/10 rounded-lg space-y-1.5">
+          <div className="flex justify-between font-mono-tabular text-xs">
             <span className="text-slate-300">Compute Usage · Clock</span>
             <span className="text-emerald-400 font-bold">
               {latest.usage}% · {latest.clockGhz} GHz
@@ -213,8 +235,8 @@ function HardwareMonitorApp({
           <Sparkline values={samples.map((s) => s.usage)} max={100} color="#10b981" />
         </div>
 
-        <div className="p-2.5 bg-[#121928] border border-white/10 rounded space-y-1.5">
-          <div className="flex justify-between font-mono-tabular">
+        <div className="p-3 bg-[#121928] border border-white/10 rounded-lg space-y-1.5">
+          <div className="flex justify-between font-mono-tabular text-xs">
             <span className="text-slate-300">Fan RPM · Power</span>
             <span className="text-purple-300 font-bold">
               {latest.fanRpm} RPM · {latest.powerW}W{psu ? ` / ${psu.capacityW}W` : ''}
@@ -256,52 +278,53 @@ function StressTestApp({
       return;
     }
     const id = window.setInterval(() => {
-      setElapsedSec((s) => {
-        const next = s + 1;
-        const ramp = Math.min(1, next / 4);
-        onStressLoadChange(ramp);
-
-        const loadTemp =
-          metrics.cpuTempIdleC +
-          (metrics.cpuTempLoadC - metrics.cpuTempIdleC) * ramp;
-
-        if (next >= 2 && metrics.ocStability === 'unstable') {
-          setActive(false);
-          onStressLoadChange(0);
-          onTriggerCrash('CLOCK_WATCHDOG_OVERCLOCK_TIMEOUT');
-          return next;
-        }
-        if (next >= 3 && psu && metrics.estimatedDrawW > psu.capacityW * 0.96) {
-          setActive(false);
-          onStressLoadChange(0);
-          onTriggerCrash('PSU_OVER_CURRENT_PROTECTION_TRIP');
-          return next;
-        }
-        if (next >= 4 && loadTemp > 100) {
-          setActive(false);
-          onStressLoadChange(0);
-          onTriggerCrash('THERMAL_LIMIT_EXCEEDED_PROCHOT');
-          return next;
-        }
-
-        if (loadTemp >= 88) {
-          setStatusMsg(
-            `Thermal throttling active (${Math.round(loadTemp)}°C). Increase fan curve or upgrade cooler!`,
-          );
-        } else {
-          setStatusMsg(
-            `Running ${mode.toUpperCase()} torture test — rails & thermals holding steady.`,
-          );
-        }
-        return next;
-      });
+      setElapsedSec((s) => s + 1);
     }, 1000);
 
     return () => {
       window.clearInterval(id);
       onStressLoadChange(0);
     };
-  }, [active, mode, metrics, psu, onTriggerCrash, onStressLoadChange]);
+  }, [active, onStressLoadChange]);
+
+  useEffect(() => {
+    if (!active || elapsedSec === 0) return;
+    const ramp = Math.min(1, elapsedSec / 4);
+    onStressLoadChange(ramp);
+
+    const loadTemp =
+      metrics.cpuTempIdleC +
+      (metrics.cpuTempLoadC - metrics.cpuTempIdleC) * ramp;
+
+    if (elapsedSec >= 2 && metrics.ocStability === 'unstable') {
+      setActive(false);
+      onStressLoadChange(0);
+      onTriggerCrash('CLOCK_WATCHDOG_OVERCLOCK_TIMEOUT');
+      return;
+    }
+    if (elapsedSec >= 3 && psu && metrics.estimatedDrawW > psu.capacityW * 0.96) {
+      setActive(false);
+      onStressLoadChange(0);
+      onTriggerCrash('PSU_OVER_CURRENT_PROTECTION_TRIP');
+      return;
+    }
+    if (elapsedSec >= 4 && loadTemp > 100) {
+      setActive(false);
+      onStressLoadChange(0);
+      onTriggerCrash('THERMAL_LIMIT_EXCEEDED_PROCHOT');
+      return;
+    }
+
+    if (loadTemp >= 88) {
+      setStatusMsg(
+        `Thermal throttling active (${Math.round(loadTemp)}°C). Increase fan curve or upgrade cooler!`,
+      );
+    } else {
+      setStatusMsg(
+        `Running ${mode.toUpperCase()} torture test — rails & thermals holding steady.`,
+      );
+    }
+  }, [active, elapsedSec, mode, metrics, psu, onTriggerCrash, onStressLoadChange]);
 
   const ramp = active ? Math.min(1, elapsedSec / 4) : 0;
   const liveCpuTemp = Math.round(
@@ -314,9 +337,9 @@ function StressTestApp({
   const throttling = liveCpuTemp >= 88 || (cpu && cooler && cpu.wattage > cooler.coolingCapacityW);
 
   return (
-    <div className="p-4 space-y-3 text-xs">
+    <div className="p-4 space-y-3 text-sm">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex items-center gap-1.5">
+        <div className="flex flex-wrap items-center gap-1.5">
           {(
             [
               { id: 'combined', label: 'Combined Torture' },
@@ -329,7 +352,7 @@ function StressTestApp({
               type="button"
               disabled={active}
               onClick={() => setMode(m.id)}
-              className={`px-2.5 py-1.5 rounded font-medium cursor-pointer ${
+              className={`min-h-[42px] px-3 py-2 rounded-lg text-xs font-medium cursor-pointer ${
                 mode === m.id
                   ? 'bg-rose-500 text-white font-semibold'
                   : 'bg-[#121928] text-slate-300'
@@ -351,47 +374,47 @@ function StressTestApp({
               setActive(true);
             }
           }}
-          className={`px-3.5 py-1.5 rounded font-bold flex items-center gap-1.5 cursor-pointer ${
+          className={`min-h-[42px] px-4 py-2 rounded-lg font-bold text-xs flex items-center gap-1.5 cursor-pointer ${
             active
               ? 'bg-slate-200 text-slate-950'
               : 'bg-rose-500 hover:bg-rose-400 text-white'
           }`}
         >
-          {active ? <Square className="w-3.5 h-3.5" /> : <Play className="w-3.5 h-3.5" />}
+          {active ? <Square className="w-4 h-4" /> : <Play className="w-4 h-4" />}
           <span>{active ? `Stop (${elapsedSec}s)` : 'Start Stress Test'}</span>
         </button>
       </div>
 
       <div className="grid grid-cols-3 gap-2 font-mono-tabular">
-        <div className="p-2.5 bg-[#121928] border border-white/10 rounded">
-          <div className="text-slate-400 flex items-center gap-1">
-            <Thermometer className="w-3.5 h-3.5 text-amber-400" />
+        <div className="p-3 bg-[#121928] border border-white/10 rounded-lg">
+          <div className="text-xs text-slate-400 flex items-center gap-1">
+            <Thermometer className="w-4 h-4 text-amber-400" />
             <span>CPU</span>
           </div>
-          <div className={`text-base font-bold ${liveCpuTemp > 88 ? 'text-rose-400' : 'text-white'}`}>
+          <div className={`text-lg font-bold ${liveCpuTemp > 88 ? 'text-rose-400' : 'text-white'}`}>
             {liveCpuTemp}°C
           </div>
         </div>
-        <div className="p-2.5 bg-[#121928] border border-white/10 rounded">
-          <div className="text-slate-400 flex items-center gap-1">
-            <Flame className="w-3.5 h-3.5 text-sky-400" />
+        <div className="p-3 bg-[#121928] border border-white/10 rounded-lg">
+          <div className="text-xs text-slate-400 flex items-center gap-1">
+            <Flame className="w-4 h-4 text-sky-400" />
             <span>GPU</span>
           </div>
-          <div className="text-base font-bold text-white">{liveGpuTemp}°C</div>
+          <div className="text-lg font-bold text-white">{liveGpuTemp}°C</div>
         </div>
-        <div className="p-2.5 bg-[#121928] border border-white/10 rounded">
-          <div className="text-slate-400 flex items-center gap-1">
-            <Zap className="w-3.5 h-3.5 text-emerald-400" />
+        <div className="p-3 bg-[#121928] border border-white/10 rounded-lg">
+          <div className="text-xs text-slate-400 flex items-center gap-1">
+            <Zap className="w-4 h-4 text-emerald-400" />
             <span>Draw</span>
           </div>
-          <div className="text-base font-bold text-white">
+          <div className="text-lg font-bold text-white">
             {liveDraw}W {psu ? `/ ${psu.capacityW}W` : ''}
           </div>
         </div>
       </div>
 
       <div
-        className={`p-3 rounded-lg border flex items-start gap-2 ${
+        className={`p-3 rounded-lg border flex items-start gap-2 text-xs ${
           metrics.ocStability === 'unstable' || throttling
             ? 'bg-amber-500/12 border-amber-400/35 text-amber-200'
             : 'bg-[#121928] border-white/10 text-slate-300'
@@ -399,7 +422,7 @@ function StressTestApp({
       >
         <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-amber-400" />
         <div>
-          <div className="font-semibold text-white">
+          <div className="font-semibold text-white text-sm">
             OC Stability: {metrics.ocStability.toUpperCase()} · BIOS Curve:{' '}
             {bios.fanCurveMode.toUpperCase()}
           </div>
@@ -413,9 +436,54 @@ function StressTestApp({
 function DiskManagerApp({
   build,
   software,
+  driveConnected = true,
   onUpdateSoftware,
-}: Pick<SharedAppContext, 'build' | 'software' | 'onUpdateSoftware'>) {
+}: Pick<SharedAppContext, 'build' | 'software' | 'driveConnected' | 'onUpdateSoftware'>) {
   const ssd = build.ssd?.slot === 'ssd' ? (build.ssd as SsdPart) : undefined;
+  const nvmeOnline = Boolean(ssd && driveConnected);
+
+  const [cloneProgress, setCloneProgress] = useState<number | null>(null);
+  const [cloneStatus, setCloneStatus] = useState<string | null>(null);
+  const [confirmErase, setConfirmErase] = useState<{
+    driveId: 'nvme0' | 'usb0';
+    partId: string;
+    label: string;
+  } | null>(null);
+
+  const handleStartClone = (type: 'clone' | 'backup' | 'restore') => {
+    soundEngine.playClick();
+    setCloneProgress(0);
+    setCloneStatus(
+      type === 'clone'
+        ? 'Cloning NVMe0 block-by-block to Live USB...'
+        : type === 'backup'
+        ? 'Creating compressed system image backup (.rfimg)...'
+        : 'Restoring partitions from backup image...',
+    );
+
+    let p = 0;
+    const interval = window.setInterval(() => {
+      p += 15;
+      if (p >= 100) {
+        window.clearInterval(interval);
+        setCloneProgress(100);
+        soundEngine.playInstall();
+        setCloneStatus(
+          type === 'clone'
+            ? '✅ Disk clone completed successfully!'
+            : type === 'backup'
+            ? '✅ System image backup saved to /home/builder/backup.rfimg!'
+            : '✅ Partitions restored successfully!',
+        );
+        setTimeout(() => {
+          setCloneProgress(null);
+          setCloneStatus(null);
+        }, 3500);
+      } else {
+        setCloneProgress(p);
+      }
+    }, 250);
+  };
 
   const formatPartition = (driveId: 'nvme0' | 'usb0', partId: string) => {
     onUpdateSoftware((prev) => ({
@@ -468,23 +536,120 @@ function DiskManagerApp({
   };
 
   return (
-    <div className="p-4 space-y-3 text-xs">
-      {software.drives.map((drive) => {
+    <div className="p-4 space-y-3 text-sm">
+      {!nvmeOnline && (
+        <div className="p-3 rounded-lg bg-amber-500/15 border border-amber-400/35 text-amber-200 text-xs flex items-center gap-2">
+          <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0" />
+          <span>
+            {ssd
+              ? 'NVMe0 data cable is unplugged — plug the Drive cable to access internal partitions.'
+              : 'No internal NVMe SSD installed.'}
+          </span>
+        </div>
+      )}
+
+      {/* Disk Utilities Bar: Cloning, Backup, Restore */}
+      <div className="p-3 bg-[#121928] border border-white/10 rounded-xl space-y-2.5">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="font-semibold text-white text-sm flex items-center gap-1.5">
+            <Copy className="w-4 h-4 text-sky-400" />
+            <span>Disk Cloning &amp; Image Backup Tools</span>
+          </div>
+          <div className="flex flex-wrap items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => handleStartClone('clone')}
+              disabled={!nvmeOnline || cloneProgress !== null}
+              className="min-h-[42px] px-3 py-2 bg-sky-500/20 hover:bg-sky-500/35 border border-sky-400/30 text-sky-200 rounded-lg text-xs font-semibold cursor-pointer disabled:opacity-40"
+            >
+              Clone NVMe → USB
+            </button>
+            <button
+              type="button"
+              onClick={() => handleStartClone('backup')}
+              disabled={!nvmeOnline || cloneProgress !== null}
+              className="min-h-[42px] px-3 py-2 bg-amber-500/20 hover:bg-amber-500/35 border border-amber-400/30 text-amber-200 rounded-lg text-xs font-semibold cursor-pointer disabled:opacity-40"
+            >
+              Backup Image
+            </button>
+            <button
+              type="button"
+              onClick={() => handleStartClone('restore')}
+              disabled={!nvmeOnline || cloneProgress !== null}
+              className="min-h-[42px] px-3 py-2 bg-purple-500/20 hover:bg-purple-500/35 border border-purple-400/30 text-purple-200 rounded-lg text-xs font-semibold cursor-pointer disabled:opacity-40"
+            >
+              Restore Image
+            </button>
+          </div>
+        </div>
+
+        {cloneProgress !== null && (
+          <div className="space-y-1.5 pt-1">
+            <div className="flex justify-between text-xs text-slate-300">
+              <span>{cloneStatus}</span>
+              <span className="font-mono-tabular font-bold text-sky-300">{cloneProgress}%</span>
+            </div>
+            <div className="w-full h-2.5 bg-black/50 rounded-full overflow-hidden border border-white/10">
+              <div
+                className="h-full bg-gradient-to-r from-sky-400 to-emerald-400 transition-all duration-200"
+                style={{ width: `${cloneProgress}%` }}
+              />
+            </div>
+          </div>
+        )}
+      </div>
+
+      {/* Format Confirmation Dialog Warning */}
+      {confirmErase && (
+        <div className="p-3.5 bg-rose-950/85 border border-rose-500/50 rounded-xl space-y-2.5 text-rose-100 animate-fade-in">
+          <div className="flex items-center gap-2 font-bold text-rose-300 text-sm">
+            <ShieldAlert className="w-4 h-4 text-rose-400" />
+            <span>Warning: Permanent Data Erasure</span>
+          </div>
+          <div className="text-xs">
+            Formatting <strong>{confirmErase.label}</strong> will erase all installed operating systems, files, and partitions on this volume. Are you sure you want to proceed?
+          </div>
+          <div className="flex items-center gap-2 pt-1">
+            <button
+              type="button"
+              onClick={() => {
+                formatPartition(confirmErase.driveId, confirmErase.partId);
+                setConfirmErase(null);
+                soundEngine.playInstall();
+              }}
+              className="min-h-[42px] px-4 py-2 bg-rose-600 hover:bg-rose-500 text-white font-bold rounded-lg cursor-pointer text-xs"
+            >
+              Confirm Erase
+            </button>
+            <button
+              type="button"
+              onClick={() => setConfirmErase(null)}
+              className="min-h-[42px] px-4 py-2 bg-slate-800 hover:bg-slate-700 text-slate-200 rounded-lg cursor-pointer text-xs"
+            >
+              Cancel
+            </button>
+          </div>
+        </div>
+      )}
+
+      {software.drives
+        .filter((drive) => drive.id !== 'nvme0' || nvmeOnline)
+        .map((drive) => {
         const allocated = drive.partitions.reduce((s, p) => s + p.sizeGb, 0);
         const unallocated = Math.max(0, drive.totalGb - allocated);
         return (
           <div
             key={drive.id}
-            className="p-3 bg-[#121928] border border-white/10 rounded-lg space-y-2.5"
+            className="p-3.5 bg-[#121928] border border-white/10 rounded-lg space-y-2.5"
           >
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-2">
                 <HardDrive className="w-4 h-4 text-sky-400" />
                 <div>
-                  <div className="font-bold text-white">
+                  <div className="font-bold text-white text-sm">
                     {drive.id.toUpperCase()} · {drive.id === 'nvme0' && ssd ? `${ssd.brand} ${ssd.name}` : drive.name}
                   </div>
-                  <div className="text-[11px] font-mono-tabular text-slate-400">
+                  <div className="text-xs font-mono-tabular text-slate-400">
                     {drive.bus} · {drive.totalGb} GB · Health {drive.healthPct}% · {drive.tempC}°C
                   </div>
                 </div>
@@ -494,9 +659,9 @@ function DiskManagerApp({
                 <button
                   type="button"
                   onClick={addDataPartition}
-                  className="px-2.5 py-1 bg-sky-500 hover:bg-sky-400 text-slate-950 font-semibold rounded flex items-center gap-1 cursor-pointer"
+                  className="min-h-[40px] px-3 py-1.5 bg-sky-500 hover:bg-sky-400 text-slate-950 font-semibold text-xs rounded-lg flex items-center gap-1 cursor-pointer"
                 >
-                  <Plus className="w-3 h-3" />
+                  <Plus className="w-3.5 h-3.5" />
                   <span>New Volume ({unallocated} GB)</span>
                 </button>
               )}
@@ -525,19 +690,19 @@ function DiskManagerApp({
               })}
             </div>
 
-            <div className="space-y-1.5">
+            <div className="space-y-2">
               {drive.partitions.map((p) => (
                 <div
                   key={p.id}
-                  className="px-2.5 py-1.5 bg-[#0b101a] border border-white/8 rounded flex items-center justify-between gap-2 font-mono-tabular"
+                  className="px-3 py-2 bg-[#0b101a] border border-white/8 rounded-lg flex flex-wrap items-center justify-between gap-2 font-mono-tabular text-xs"
                 >
                   <div>
-                    <span className="font-sans font-semibold text-white">{p.label}</span>
+                    <span className="font-sans font-semibold text-white text-sm">{p.label}</span>
                     <span className="text-slate-400 ml-2">
                       {p.fs} · {p.usedGb}/{p.sizeGb} GB
                     </span>
                     {p.os && (
-                      <span className="ml-2 text-[10px] px-1.5 py-0.5 rounded bg-sky-500/20 text-sky-300">
+                      <span className="ml-2 text-xs px-2 py-0.5 rounded bg-sky-500/20 text-sky-300">
                         {p.os === 'pane-os' ? 'Pane OS' : 'Tux Lab'}
                       </span>
                     )}
@@ -553,9 +718,9 @@ function DiskManagerApp({
                               defaultBootOs: p.os!,
                             }))
                           }
-                          className={`px-2 py-0.5 rounded text-[10px] cursor-pointer ${
+                          className={`min-h-[38px] px-2.5 py-1.5 rounded-lg text-xs cursor-pointer ${
                             software.defaultBootOs === p.os
-                              ? 'bg-emerald-500/20 text-emerald-300'
+                              ? 'bg-emerald-500/20 text-emerald-300 font-semibold'
                               : 'bg-slate-800 text-slate-300'
                           }`}
                         >
@@ -566,17 +731,24 @@ function DiskManagerApp({
                         <>
                           <button
                             type="button"
-                            onClick={() => formatPartition(drive.id, p.id)}
-                            className="px-2 py-0.5 bg-slate-800 hover:bg-slate-700 text-slate-200 rounded text-[10px] cursor-pointer"
+                            onClick={() =>
+                              setConfirmErase({
+                                driveId: drive.id,
+                                partId: p.id,
+                                label: p.label,
+                              })
+                            }
+                            className="min-h-[38px] px-3 py-1.5 bg-slate-800 hover:bg-slate-700 text-slate-200 rounded-lg text-xs cursor-pointer"
                           >
                             Format
                           </button>
                           <button
                             type="button"
                             onClick={() => deletePartition(drive.id, p.id)}
-                            className="p-1 bg-rose-500/20 hover:bg-rose-500/35 text-rose-300 rounded cursor-pointer"
+                            aria-label="Delete Partition"
+                            className="min-h-[38px] min-w-[38px] p-2 bg-rose-500/20 hover:bg-rose-500/35 text-rose-300 rounded-lg flex items-center justify-center cursor-pointer"
                           >
-                            <Trash2 className="w-3 h-3" />
+                            <Trash2 className="w-4 h-4" />
                           </button>
                         </>
                       )}
@@ -588,6 +760,179 @@ function DiskManagerApp({
           </div>
         );
       })}
+    </div>
+  );
+}
+
+function MiningApp({
+  build,
+  internetConnected = true,
+  onGamingLoadChange,
+  onUnlockAchievement,
+}: Pick<
+  SharedAppContext,
+  'build' | 'internetConnected' | 'onGamingLoadChange' | 'onUnlockAchievement'
+>) {
+  const gpu = build.gpu?.slot === 'gpu' ? (build.gpu as GpuPart) : undefined;
+  const [mining, setMining] = useState(false);
+  const [minedBtc, setMinedBtc] = useState(0.0142);
+  const [btcPrice] = useState(68420);
+  const [exchangeSuccess, setExchangeSuccess] = useState<string | null>(null);
+
+  const hashRateMh = gpu
+    ? gpu.id.includes('5090')
+      ? 135
+      : gpu.id.includes('4090')
+      ? 110
+      : gpu.id.includes('7800xt')
+      ? 68
+      : 32
+    : 3.5;
+
+  const powerImpactW = mining ? (gpu?.wattage ?? 45) : 0;
+  const tempImpactC = mining ? (gpu ? 22 : 12) : 0;
+
+  useEffect(() => {
+    if (!internetConnected && mining) {
+      setMining(false);
+    }
+  }, [internetConnected, mining]);
+
+  useEffect(() => {
+    if (!mining || !internetConnected) {
+      onGamingLoadChange?.(0);
+      return;
+    }
+    onGamingLoadChange?.(0.85);
+    const interval = window.setInterval(() => {
+      const yieldPerSec = (hashRateMh / 100) * 0.0000018;
+      setMinedBtc((b) => b + yieldPerSec);
+    }, 1200);
+    return () => {
+      window.clearInterval(interval);
+      onGamingLoadChange?.(0);
+    };
+  }, [mining, internetConnected, hashRateMh, onGamingLoadChange]);
+
+  const handleToggleMining = () => {
+    if (!internetConnected) {
+      soundEngine.playError();
+      return;
+    }
+    soundEngine.playClick();
+    setMining((m) => {
+      const next = !m;
+      if (next) {
+        onUnlockAchievement?.('crypto_miner');
+      }
+      return next;
+    });
+  };
+
+  const handleExchange = () => {
+    if (minedBtc < 0.0005) return;
+    const earnedCash = Math.round(minedBtc * btcPrice);
+    soundEngine.playSell();
+    setExchangeSuccess(`Exchanged ${minedBtc.toFixed(5)} BTC for +$${earnedCash.toLocaleString()} Cash!`);
+    setMinedBtc(0);
+    setTimeout(() => setExchangeSuccess(null), 4000);
+  };
+
+  return (
+    <div className="p-4 space-y-4 text-sm">
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/10 pb-3">
+        <div className="flex items-center gap-2">
+          <Coins className="w-5 h-5 text-yellow-400" />
+          <div>
+            <div className="font-bold text-white text-base">RigForge Crypto Miner v3.2</div>
+            <div className="text-xs text-slate-400">GPU Accelerated Proof-of-Work Node</div>
+          </div>
+        </div>
+        <button
+          type="button"
+          disabled={!internetConnected}
+          onClick={handleToggleMining}
+          className={`min-h-[44px] px-4 py-2 rounded-xl font-bold text-xs flex items-center gap-1.5 cursor-pointer shadow-lg active:scale-95 transition-transform disabled:opacity-40 ${
+            mining
+              ? 'bg-rose-500 hover:bg-rose-400 text-white'
+              : 'bg-emerald-500 hover:bg-emerald-400 text-slate-950'
+          }`}
+        >
+          {mining ? <Square className="w-4 h-4 fill-current" /> : <Play className="w-4 h-4 fill-current" />}
+          <span>{!internetConnected ? 'Pool Offline' : mining ? 'Stop Mining' : 'Start Mining'}</span>
+        </button>
+      </div>
+
+      {!internetConnected && (
+        <div className="p-3 rounded-xl bg-rose-500/15 border border-rose-400/35 text-rose-200 text-xs font-semibold flex items-center gap-2">
+          <AlertTriangle className="w-4 h-4 text-rose-400 shrink-0" />
+          <span>Internet Offline — Mining pool unreachable. Connect a router via LAN or Wi-Fi and select an ISP plan.</span>
+        </div>
+      )}
+
+      {exchangeSuccess && (
+        <div className="p-3 rounded-xl bg-emerald-500/20 border border-emerald-400/40 text-emerald-200 text-xs font-semibold flex items-center gap-2">
+          <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
+          <span>{exchangeSuccess}</span>
+        </div>
+      )}
+
+      {/* Hardware Telemetry Cards */}
+      <div className="grid grid-cols-2 @sm:grid-cols-4 gap-2.5">
+        <div className="p-3 bg-[#121928] border border-white/10 rounded-xl space-y-1">
+          <div className="text-xs text-slate-400 uppercase">GPU Device</div>
+          <div className="font-bold text-white text-sm truncate">{gpu ? gpu.name : 'Integrated / None'}</div>
+          <div className="text-xs text-slate-400">{gpu ? `${gpu.vramGb}GB VRAM` : 'Basic Video'}</div>
+        </div>
+        <div className="p-3 bg-[#121928] border border-white/10 rounded-xl space-y-1">
+          <div className="text-xs text-slate-400 uppercase">Hashing Speed</div>
+          <div className="text-base font-bold font-mono-tabular text-yellow-400">
+            {mining ? `${hashRateMh} MH/s` : '0.0 MH/s'}
+          </div>
+          <div className="text-xs text-slate-400">{mining ? 'Active Threads' : 'Idle'}</div>
+        </div>
+        <div className="p-3 bg-[#121928] border border-white/10 rounded-xl space-y-1">
+          <div className="text-xs text-slate-400 uppercase">Thermal / Power</div>
+          <div className="text-base font-bold font-mono-tabular text-rose-400">
+            {mining ? `+${tempImpactC}°C · +${powerImpactW}W` : 'Nominal'}
+          </div>
+          <div className="text-xs text-slate-400">{mining ? 'Heavy Compute' : 'Idle'}</div>
+        </div>
+        <div className="p-3 bg-[#121928] border border-white/10 rounded-xl space-y-1">
+          <div className="text-xs text-slate-400 uppercase">BTC Price</div>
+          <div className="text-base font-bold font-mono-tabular text-emerald-400">
+            ${btcPrice.toLocaleString()}
+          </div>
+          <div className="text-xs text-slate-400">Live USD</div>
+        </div>
+      </div>
+
+      {/* Mining Earnings & Wallet Exchange */}
+      <div className="p-4 bg-gradient-to-r from-yellow-500/10 via-[#121928] to-amber-500/10 border border-yellow-500/25 rounded-2xl space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <div className="text-xs text-yellow-300 font-semibold uppercase">Mined Crypto Balance</div>
+            <div className="text-2xl font-bold font-mono-tabular text-white flex flex-wrap items-center gap-2">
+              <span>{minedBtc.toFixed(6)} BTC</span>
+              <span className="text-xs text-slate-300 font-normal">
+                (≈ ${(minedBtc * btcPrice).toFixed(2)} USD)
+              </span>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={handleExchange}
+            disabled={minedBtc < 0.0005}
+            className="min-h-[44px] px-4 py-2 bg-yellow-500 hover:bg-yellow-400 disabled:opacity-40 text-slate-950 font-bold rounded-xl text-xs cursor-pointer active:scale-95 transition-transform"
+          >
+            Exchange BTC for Cash
+          </button>
+        </div>
+
+        <div className="text-xs text-slate-400">
+          ⚠️ Note: Sustained mining increases daily workshop electricity bills and raises hardware temperatures. Ensure adequate cooling fan curves are set in BIOS or Fan Control.
+        </div>
+      </div>
     </div>
   );
 }
@@ -616,24 +961,24 @@ function FanControlApp({
   const temps = [40, 55, 70, 85];
 
   return (
-    <div className="p-4 space-y-3 text-xs">
+    <div className="p-4 space-y-3 text-sm">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <span className="font-semibold text-white flex items-center gap-1.5">
           <Fan className="w-4 h-4 text-cyan-400" />
           <span>Synced BIOS &amp; Chassis Fan Curve</span>
         </span>
-        <span className="font-mono-tabular text-cyan-300">
+        <span className="font-mono-tabular text-xs text-cyan-300">
           {metrics.fanDutyPct}% · {metrics.fanRpm} RPM · {metrics.noiseDba} dBA
         </span>
       </div>
 
-      <div className="grid grid-cols-4 gap-1.5">
+      <div className="grid grid-cols-2 @sm:grid-cols-4 gap-2">
         {(['silent', 'balanced', 'performance'] as const).map((mode) => (
           <button
             key={mode}
             type="button"
             onClick={() => applyPreset(mode)}
-            className={`py-1.5 rounded border capitalize font-medium cursor-pointer ${
+            className={`min-h-[42px] py-2 rounded-lg border capitalize text-xs font-medium cursor-pointer ${
               bios.fanCurveMode === mode
                 ? 'bg-cyan-500/20 border-cyan-400 text-white'
                 : 'bg-[#121928] border-white/10 text-slate-300'
@@ -643,7 +988,7 @@ function FanControlApp({
           </button>
         ))}
         <div
-          className={`py-1.5 rounded border text-center font-medium ${
+          className={`min-h-[42px] py-2 rounded-lg border flex items-center justify-center text-xs font-medium ${
             bios.fanCurveMode === 'custom'
               ? 'bg-amber-500/20 border-amber-400 text-amber-300'
               : 'bg-[#121928] border-white/10 text-slate-500'
@@ -674,19 +1019,19 @@ function FanControlApp({
         })}
       </svg>
 
-      <div className="space-y-2">
+      <div className="space-y-2.5">
         {temps.map((t, idx) => (
-          <div key={t} className="flex items-center gap-3 font-mono-tabular">
-            <span className="w-10 text-slate-400">{t}°C</span>
+          <div key={t} className="flex items-center gap-3 font-mono-tabular text-xs">
+            <span className="w-11 text-slate-400">{t}°C</span>
             <input
               type="range"
               min={15}
               max={100}
               value={bios.fanCurvePoints[idx]}
               onChange={(e) => setPoint(idx, parseInt(e.target.value, 10))}
-              className="flex-1 accent-cyan-400 cursor-pointer"
+              className="flex-1 h-7 accent-cyan-400 cursor-pointer"
             />
-            <span className="w-10 text-right text-cyan-300">
+            <span className="w-11 text-right text-cyan-300 font-bold">
               {bios.fanCurvePoints[idx]}%
             </span>
           </div>
@@ -709,12 +1054,19 @@ export function renderSharedApp(
     rgbPreset,
     rgbEffect,
     stressLoad,
+    driveConnected,
+    internetConnected,
+    downloadSpeedMbps,
+    isFullscreenGameActive,
     onUpdateBios,
     onUpdateSoftware,
     onChangeRgbPreset,
     onChangeRgbEffect,
     onTriggerCrash,
     onStressLoadChange,
+    onLaunchFullscreenGame,
+    onGamingLoadChange,
+    onUnlockAchievement,
   } = ctx;
 
   if (appId === 'sysinfo') {
@@ -761,7 +1113,9 @@ export function renderSharedApp(
       {
         label: 'Storage (NVMe)',
         value: ssd
-          ? `${ssd.brand} ${ssd.name} (${ssd.capacityTb} TB PCIe Gen${ssd.pcieGen})`
+          ? driveConnected === false
+            ? 'Disconnected (Drive Cable Unplugged)'
+            : `${ssd.brand} ${ssd.name} (${ssd.capacityTb} TB PCIe Gen${ssd.pcieGen})`
           : 'Not Installed',
       },
       {
@@ -777,21 +1131,21 @@ export function renderSharedApp(
     ];
 
     return (
-      <div className="p-4 space-y-2 text-xs">
-        <div className="flex items-center justify-between pb-1 border-b border-white/10">
+      <div className="p-4 space-y-2.5 text-sm">
+        <div className="flex items-center justify-between pb-1.5 border-b border-white/10">
           <span className="font-bold text-white flex items-center gap-1.5">
             <Info className="w-4 h-4 text-sky-400" />
             <span>RigForge System Specification</span>
           </span>
-          <span className="text-emerald-400 flex items-center gap-1 font-mono-tabular">
-            <CheckCircle2 className="w-3.5 h-3.5" />
+          <span className="text-emerald-400 flex items-center gap-1 font-mono-tabular text-xs">
+            <CheckCircle2 className="w-4 h-4" />
             <span>{metrics.ocStability.toUpperCase()}</span>
           </span>
         </div>
 
         <div className="divide-y divide-white/6">
           {rows.map((r) => (
-            <div key={r.label} className="py-1.5 flex items-center justify-between gap-3">
+            <div key={r.label} className="py-2 flex flex-wrap items-center justify-between gap-2 text-xs">
               <span className="text-slate-400 shrink-0">{r.label}</span>
               <span className="font-mono-tabular text-slate-100 text-right">{r.value}</span>
             </div>
@@ -811,6 +1165,26 @@ export function renderSharedApp(
         software={software}
         onTriggerCrash={onTriggerCrash}
         onStressLoadChange={onStressLoadChange}
+        onUnlockAchievement={onUnlockAchievement}
+      />
+    );
+  }
+
+  if (appId === 'forgeplay') {
+    return (
+      <ForgePlayApp
+        osLabel={os === 'pane-os' ? 'Pane OS' : 'Tux Lab'}
+        build={build}
+        metrics={metrics}
+        software={software}
+        driveConnected={driveConnected}
+        internetConnected={internetConnected}
+        downloadSpeedMbps={downloadSpeedMbps}
+        isFullscreenActive={isFullscreenGameActive}
+        onUpdateSoftware={onUpdateSoftware}
+        onLaunchFullscreenGame={onLaunchFullscreenGame}
+        onGamingLoadChange={onGamingLoadChange ?? onStressLoadChange}
+        onUnlockAchievement={onUnlockAchievement}
       />
     );
   }
@@ -844,6 +1218,7 @@ export function renderSharedApp(
       <DiskManagerApp
         build={build}
         software={software}
+        driveConnected={driveConnected}
         onUpdateSoftware={onUpdateSoftware}
       />
     );
@@ -851,28 +1226,31 @@ export function renderSharedApp(
 
   if (appId === 'rgb') {
     return (
-      <div className="p-4 space-y-4 text-xs">
+      <div className="p-4 space-y-4 text-sm">
         <div className="font-semibold text-white flex items-center gap-1.5">
           <Palette className="w-4 h-4 text-purple-400" />
           <span>RigForge ARGB Sync (Live 3D Chassis &amp; Peripherals)</span>
         </div>
 
         <div className="space-y-2">
-          <div className="text-slate-400">Color Palette</div>
-          <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+          <div className="text-xs text-slate-400">Color Palette</div>
+          <div className="grid grid-cols-2 @sm:grid-cols-3 gap-2">
             {RGB_PRESETS.map((preset) => (
               <button
                 key={preset.id}
                 type="button"
-                onClick={() => onChangeRgbPreset(preset.id)}
-                className={`p-2.5 rounded-lg border flex items-center gap-2 cursor-pointer ${
+                onClick={() => {
+                  onChangeRgbPreset(preset.id);
+                  onUnlockAchievement?.('rgb_wizard');
+                }}
+                className={`min-h-[46px] p-3 rounded-lg border flex items-center gap-2 text-xs cursor-pointer ${
                   rgbPreset === preset.id
                     ? 'bg-white/10 border-amber-400 text-white'
                     : 'bg-[#121928] border-white/10 text-slate-300'
                 }`}
               >
                 <span
-                  className="w-3.5 h-3.5 rounded-sm shrink-0"
+                  className="w-4 h-4 rounded-sm shrink-0"
                   style={{
                     background:
                       preset.id === 'spectrum'
@@ -887,7 +1265,7 @@ export function renderSharedApp(
         </div>
 
         <div className="space-y-2">
-          <div className="text-slate-400">Lighting Effect</div>
+          <div className="text-xs text-slate-400">Lighting Effect</div>
           <div className="grid grid-cols-2 gap-2">
             {(
               [
@@ -900,20 +1278,34 @@ export function renderSharedApp(
               <button
                 key={eff.id}
                 type="button"
-                onClick={() => onChangeRgbEffect(eff.id)}
-                className={`p-2.5 rounded-lg border text-left cursor-pointer ${
+                onClick={() => {
+                  onChangeRgbEffect(eff.id);
+                  onUnlockAchievement?.('rgb_wizard');
+                }}
+                className={`min-h-[54px] p-3 rounded-lg border text-left cursor-pointer ${
                   rgbEffect === eff.id
                     ? 'bg-purple-500/20 border-purple-400 text-white'
                     : 'bg-[#121928] border-white/10 text-slate-300'
                 }`}
               >
-                <div className="font-semibold">{eff.label}</div>
-                <div className="text-[11px] text-slate-400">{eff.desc}</div>
+                <div className="font-semibold text-xs">{eff.label}</div>
+                <div className="text-xs text-slate-400">{eff.desc}</div>
               </button>
             ))}
           </div>
         </div>
       </div>
+    );
+  }
+
+  if (appId === 'miner') {
+    return (
+      <MiningApp
+        build={build}
+        internetConnected={internetConnected}
+        onGamingLoadChange={onGamingLoadChange}
+        onUnlockAchievement={onUnlockAchievement}
+      />
     );
   }
 

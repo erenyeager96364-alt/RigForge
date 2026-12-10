@@ -36,7 +36,7 @@ export function WindowFrame({
 }: WindowFrameProps) {
   const frameRef = useRef<HTMLDivElement | null>(null);
   const [pos, setPos] = useState({ x: initialX, y: initialY });
-  const [maximized, setMaximized] = useState(false);
+  const [maximized, setMaximized] = useState(true);
   const dragRef = useRef<{
     startX: number;
     startY: number;
@@ -132,8 +132,8 @@ export function WindowFrame({
           : 'bg-[#101624] border-sky-400/25'
       } ${
         maximized
-          ? 'inset-2 w-auto h-auto'
-          : `${widthClass} max-w-[calc(100%-16px)] ${heightClass} max-h-[calc(100%-16px)]`
+          ? 'inset-0 w-auto h-auto rounded-none'
+          : `${widthClass} max-w-[calc(100%-12px)] ${heightClass} max-h-[calc(100%-12px)]`
       }`}
       style={{
         zIndex,
@@ -146,47 +146,47 @@ export function WindowFrame({
         onPointerMove={handlePointerMove}
         onPointerUp={handlePointerUp}
         onDoubleClick={() => setMaximized((m) => !m)}
-        className={`px-3 py-1.5 flex items-center justify-between gap-2 border-b cursor-grab active:cursor-grabbing select-none shrink-0 ${
+        className={`min-h-[44px] px-3 py-1 flex items-center justify-between gap-2 border-b cursor-grab active:cursor-grabbing select-none shrink-0 ${
           accent === 'tux'
-            ? 'bg-[#1a1622] border-orange-400/20'
-            : 'bg-[#141d30] border-white/10'
+            ? 'bg-[#1a1622] border-orange-400/25'
+            : 'bg-[#141d30] border-white/15'
         }`}
       >
         <div className="flex items-center gap-2 min-w-0">
           <span className="shrink-0">{icon}</span>
-          <span className="text-xs font-semibold text-white truncate">
+          <span className="text-sm font-bold text-white truncate">
             {title}
           </span>
         </div>
 
-        <div className="flex items-center gap-1 shrink-0">
+        <div className="flex items-center gap-1.5 shrink-0">
           <button
             type="button"
             onClick={() => onMinimize(id)}
             title="Minimize"
-            className="p-1 rounded hover:bg-white/10 text-slate-300 cursor-pointer"
+            className="min-w-[42px] min-h-[42px] rounded-md bg-white/6 hover:bg-white/15 border border-white/10 text-slate-200 flex items-center justify-center cursor-pointer"
           >
-            <Minus className="w-3.5 h-3.5" />
+            <Minus className="w-4 h-4" />
           </button>
           <button
             type="button"
             onClick={() => setMaximized((m) => !m)}
             title={maximized ? 'Restore' : 'Maximize'}
-            className="p-1 rounded hover:bg-white/10 text-slate-300 cursor-pointer"
+            className="min-w-[42px] min-h-[42px] rounded-md bg-white/6 hover:bg-white/15 border border-white/10 text-slate-200 flex items-center justify-center cursor-pointer"
           >
             {maximized ? (
-              <Minimize2 className="w-3.5 h-3.5" />
+              <Minimize2 className="w-4 h-4" />
             ) : (
-              <Maximize2 className="w-3.5 h-3.5" />
+              <Maximize2 className="w-4 h-4" />
             )}
           </button>
           <button
             type="button"
             onClick={() => onClose(id)}
             title="Close"
-            className="p-1 rounded hover:bg-rose-500/80 text-slate-300 hover:text-white cursor-pointer"
+            className="min-w-[42px] min-h-[42px] rounded-md bg-rose-500/25 hover:bg-rose-500 border border-rose-400/40 text-rose-100 hover:text-white flex items-center justify-center cursor-pointer"
           >
-            <X className="w-3.5 h-3.5" />
+            <X className="w-4 h-4" />
           </button>
         </div>
       </div>

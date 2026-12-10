@@ -13,6 +13,7 @@ interface TuxTerminalProps {
   metrics: BuildMetrics;
   bios: BiosSettings;
   software: SystemSoftwareState;
+  keyboardConnected?: boolean;
   onUpdateSoftware: (
     updater: (prev: SystemSoftwareState) => SystemSoftwareState,
   ) => void;
@@ -81,6 +82,7 @@ export function TuxTerminal({
   metrics,
   bios,
   software,
+  keyboardConnected = true,
   onUpdateSoftware,
 }: TuxTerminalProps) {
   const [cwd, setCwd] = useState<string[]>(['home', 'builder']);
@@ -725,11 +727,42 @@ export function TuxTerminal({
     }
   };
 
+  const quickCmds = [
+    'help',
+    'ls',
+    'cd ..',
+    'lscpu',
+    'lsblk',
+    'sensors',
+    'neofetch',
+    'ps',
+    'sudo apt install rigforge-drivers',
+    'clear',
+  ];
+
   return (
     <div
       onClick={() => inputRef.current?.focus()}
-      className="h-full bg-[#090c12] text-slate-200 p-3 font-mono-tabular text-xs flex flex-col cursor-text"
+      className="h-full bg-[#090c12] text-slate-200 p-2.5 font-mono-tabular text-sm flex flex-col cursor-text"
     >
+      {/* Quick touch commands */}
+      <div
+        onClick={(e) => e.stopPropagation()}
+        className="flex items-center gap-1.5 pb-2 mb-2 border-b border-white/10 overflow-x-auto rig-scroll shrink-0"
+      >
+        {quickCmds.map((q) => (
+          <button
+            key={q}
+            type="button"
+            disabled={!keyboardConnected && q !== 'clear'}
+            onClick={() => runCommand(q)}
+            className="min-h-[38px] px-2.5 py-1 rounded-md bg-[#141a26] hover:bg-[#1e2738] border border-white/12 text-xs text-orange-300 font-semibold whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-40"
+          >
+            {q}
+          </button>
+        ))}
+      </div>
+
       <div
         ref={scrollRef}
         className="flex-1 overflow-y-auto rig-scroll space-y-1.5 pr-1"
@@ -750,20 +783,36 @@ export function TuxTerminal({
         ))}
       </div>
 
-      <div className="pt-2 border-t border-white/10 flex items-center gap-1.5">
-        <span className="text-orange-400 font-semibold shrink-0">
-          builder@rigforge:{cwdDisplay}$
+      <div className="pt-2 border-t border-white/10 flex items-center gap-2 min-h-[44px] shrink-0">
+        <span className="text-orange-400 font-semibold shrink-0 text-xs">
+          {cwdDisplay}$
         </span>
         <input
           ref={inputRef}
           type="text"
           value={input}
+          disabled={!keyboardConnected}
+          placeholder={
+            keyboardConnected ? 'Type command...' : 'Keyboard USB unplugged'
+          }
           onChange={(e) => setInput(e.target.value)}
           onKeyDown={handleKeyDown}
           autoFocus
           spellCheck={false}
-          className="flex-1 bg-transparent outline-none text-white"
+          className="flex-1 min-w-0 min-h-[40px] bg-white/[0.03] px-2.5 rounded-md outline-none text-white text-sm placeholder:text-amber-400/70 disabled:opacity-60"
         />
+        <button
+          type="button"
+          disabled={!keyboardConnected || !input.trim()}
+          onClick={() => {
+            const val = input;
+            setInput('');
+            runCommand(val);
+          }}
+          className="min-h-[40px] px-3.5 py-1.5 rounded-md bg-orange-500 hover:bg-orange-400 disabled:opacity-35 text-slate-950 font-bold text-xs shrink-0 cursor-pointer"
+        >
+          Run
+        </button>
       </div>
     </div>
   );
